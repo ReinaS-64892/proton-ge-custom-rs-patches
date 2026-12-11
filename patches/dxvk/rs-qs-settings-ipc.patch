@@ -1,0 +1,555 @@
+From 69c9b5fb1a4b257824f964989a121e7a11aa3cbc Mon Sep 17 00:00:00 2001
+From: OpenAI Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 03:16:52 +0900
+Subject: [PATCH] [d3d11] Control quad subdivision through manager IPC
+
+---
+ QUAD_SUBDIVISION.md                  |   8 ++
+ src/d3d11/d3d11_context.cpp          |   4 +-
+ src/d3d11/d3d11_context_imm.cpp      |   6 +-
+ src/d3d11/d3d11_device.cpp           | 160 ++++++++++++++++++++++++---
+ src/d3d11/d3d11_device.h             |  18 ++-
+ src/d3d11/d3d11_options.h            |   1 +
+ src/d3d11/d3d11_quad_analysis.cpp    |   6 +-
+ src/d3d11/d3d11_quad_analysis.h      |   2 +-
+ src/d3d11/d3d11_quad_profiles.cpp    |  52 ++++++---
+ src/d3d11/d3d11_quad_profiles.h      |   3 +-
+ src/d3d11/d3d11_quad_subdivision.cpp |   2 +-
+ src/d3d11/d3d11_quad_subdivision.h   |   2 +
+ 12 files changed, 218 insertions(+), 46 deletions(-)
+
+diff --git a/QUAD_SUBDIVISION.md b/QUAD_SUBDIVISION.md
+index 97603898..4c373259 100644
+--- a/QUAD_SUBDIVISION.md
++++ b/QUAD_SUBDIVISION.md
+@@ -223,3 +223,11 @@ D3D11 フロントエンドは、従来の厳しい形状・入力・状態の
+ `Manual world size (m)` は分割する平面のローカル境界箱の対角線に割り当てる実寸。`Manual split size (m)` は分割後の辺長の目標で、省略時は 10 m。`Manual world size (m)` を省略した場合はローカル座標の既定値を使う。実際のモデル変換と視点を取得できる描画には、通常の距離分割を使う。
+ 
+ 手動指定が細かすぎて分割メッシュの予算を超える場合、ログの `manual subdivision input too fine for the mesh budget` に実寸、目標辺長、必要な三角形数の下限、予算、VS・PS ハッシュを出す。
++
++## Manager IPC
++
++Manager は `/dev/shm/vrchat_qs/control` に `RSQS1 <enabled> <analysis> <distance> <session-id>` の1行を送る。解析は 0（無効）、1（primitive）、2（full）、他のフラグは 0 または 1。Wine では既定で `Z:\dev\shm\vrchat_qs` を読み、`DXVK_QS_IPC_PATH` でパスを指定できる。DXVK は100 msごとに確認し、Manager の更新が3秒途切れると無効化する。最初の IPC 接続までは既存の起動設定を使用する。
++
++セッション内の `profiles` は、先頭に `V`（分割対象）または `H`（一時非表示）を付けた既存の Plane analysis report を `0x1e` で区切る。非表示は解析中だけ適用する。解析候補は同セッションの一時ディレクトリ `suggestion/` に返す。ユーザーが承認したレポートを設定ディレクトリに保存するのは Manager の役割。
++
++完全に無効な間は QS 用のシェーダーおよびバッファの情報を採取しない。無効中に作成済みの素材を解析・分割するには、有効化してから再ロードする。
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+index ba202035..3c4aeeb3 100644
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -3566,7 +3566,7 @@ namespace dxvk {
+ 
+   template<typename ContextType>
+   bool D3D11CommonContext<ContextType>::TryQuadDraw(const VkDrawIndexedIndirectCommand& draw, bool indexed) {
+-    auto* subdivision = m_parent->GetQuadSubdivision();
++    auto subdivision = m_parent->GetQuadSubdivision();
+     if (!subdivision)
+       return false;
+ 
+@@ -5913,7 +5913,7 @@ namespace dxvk {
+       uint64_t bufferSize = bufferResource->Desc()->ByteWidth;
+ 
+       if constexpr (!IsDeferred) {
+-        if (auto* subdivision = m_parent->GetQuadSubdivision()) {
++        if (auto subdivision = m_parent->GetQuadSubdivision()) {
+           uint64_t offset = pDstBox ? pDstBox->left : 0u;
+           uint64_t end = pDstBox ? pDstBox->right : bufferSize;
+ 
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 8f275c89..f0b130f8 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -249,7 +249,7 @@ namespace dxvk {
+ 
+     auto commandList = static_cast<D3D11CommandList*>(pCommandList);
+ 
+-    if (auto* subdivision = m_parent->GetQuadSubdivision())
++    if (auto subdivision = m_parent->GetQuadSubdivision())
+       subdivision->invalidateTrackedBuffers();
+ 
+     // Reset dirty binding tracking before submitting any CS chunks.
+@@ -322,7 +322,7 @@ namespace dxvk {
+       auto buffer = static_cast<D3D11Buffer*>(pResource);
+       HRESULT hr = MapBuffer(buffer, MapType, MapFlags, pMappedResource);
+ 
+-      if (auto* subdivision = m_parent->GetQuadSubdivision()) {
++      if (auto subdivision = m_parent->GetQuadSubdivision()) {
+         if (SUCCEEDED(hr) && MapType != D3D11_MAP_READ)
+           subdivision->onMap(*buffer, MapType);
+       }
+@@ -338,7 +338,7 @@ namespace dxvk {
+   void STDMETHODCALLTYPE D3D11ImmediateContext::Unmap(
+           ID3D11Resource*             pResource,
+           UINT                        Subresource) {
+-    auto* subdivision = m_parent->GetQuadSubdivision();
++    auto subdivision = m_parent->GetQuadSubdivision();
+     bool trackMappings = subdivision && subdivision->observesMappedBuffers();
+ 
+     // Quad analysis, diagnostics and mapped profiles need to see buffer unmaps. Otherwise avoid
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 3728a65d..a4039af2 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -2,6 +2,11 @@
+ #include <cctype>
+ #include <string_view>
+ #include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <sstream>
++
++#include "../util/util_env.h"
+ 
+ #include <dxbc/dxbc_container.h>
+ #include <dxbc/dxbc_parser.h>
+@@ -60,13 +65,16 @@ namespace dxvk {
+     if (m_d3d11Options.reproducibleCommandStream)
+       m_dxvkDevice->setSubmissionTimeout(-1ull);
+ 
+-    if (!Is11on12 && (m_d3d11Options.quadSubdivision || m_d3d11Options.quadSubdivisionCellSize
+-                  || m_d3d11Options.quadSubdivisionDistance || m_d3d11Options.quadSubdivisionAnalyze
+-                  || !m_d3d11Options.quadSubdivisionAnalysisPath.empty())) {
+-      auto subdivision = std::make_unique<D3D11QuadSubdivision>(m_d3d11Options);
+-
+-      if (subdivision->enabled())
+-        m_quadSubdivision = std::move(subdivision);
++    if (!Is11on12) {
++      auto control = ReadQuadControl();
++      ApplyQuadControl(control, !control.empty());
++      try {
++        m_quadIpcThread = dxvk::thread([this, control = std::move(control)] {
++          RunQuadIpc(control);
++        });
++      } catch (const std::exception& error) {
++        Logger::warn(str::format("D3D11 quad IPC: ", error.what()));
++      }
+     }
+ 
+     m_initializer = new D3D11Initializer(this);
+@@ -76,12 +84,126 @@ namespace dxvk {
+   
+   
+   D3D11Device::~D3D11Device() {
++    if (m_quadIpcThread.joinable()) {
++      {
++        std::lock_guard lock(m_quadIpcMutex);
++        m_quadIpcStop = true;
++      }
++      m_quadIpcWake.notify_one();
++      m_quadIpcThread.join();
++    }
+     delete m_d3d10Device;
+     m_context = nullptr;
+     delete m_initializer;
+   }
+   
+   
++  namespace {
++
++    const std::string& quadIpcPath() {
++      static const auto path = [] {
++        auto override = env::getEnvVar("DXVK_QS_IPC_PATH");
++        if (!override.empty())
++          return override;
++#ifdef _WIN32
++        return std::string("Z:\\dev\\shm\\vrchat_qs");
++#else
++        return std::string("/dev/shm/vrchat_qs");
++#endif
++      }();
++      return path;
++    }
++
++  }
++
++
++  std::string D3D11Device::ReadQuadControl() const {
++    using namespace std::chrono_literals;
++    const auto path = std::filesystem::path(str::topath(quadIpcPath().c_str())) / "control";
++    std::error_code error;
++    auto modified = std::filesystem::last_write_time(path, error);
++    if (error || std::chrono::abs(std::filesystem::file_time_type::clock::now() - modified) > 3s)
++      return {};
++
++    std::ifstream stream(path, std::ios::binary);
++    std::array<char, 128> bytes;
++    stream.read(bytes.data(), bytes.size());
++    if (!stream.eof() || stream.bad() || !stream.gcount())
++      return {};
++    return std::string(bytes.data(), stream.gcount());
++  }
++
++
++  void D3D11Device::SetQuadSubdivision(const D3D11Options& options) {
++    std::shared_ptr<D3D11QuadSubdivision> next;
++    if (options.quadSubdivision || options.quadSubdivisionCellSize
++     || options.quadSubdivisionDistance || options.quadSubdivisionAnalyze
++     || !options.quadSubdivisionAnalysisPath.empty()) {
++      next = std::make_shared<D3D11QuadSubdivision>(options);
++      if (!next->enabled())
++        next.reset();
++    }
++
++    bool active = bool(next);
++    if (!active)
++      m_quadActive.store(false, std::memory_order_release);
++    auto retired = std::atomic_exchange_explicit(&m_quadSubdivision, std::move(next), std::memory_order_acq_rel);
++    if (active)
++      m_quadActive.store(true, std::memory_order_release);
++    // Leave destruction and worker joins on the IPC thread, even when a draw
++    // or a resource creation is still using the outgoing state.
++    while (retired && retired.use_count() > 1)
++      std::this_thread::sleep_for(std::chrono::milliseconds(1));
++  }
++
++
++  void D3D11Device::ApplyQuadControl(const std::string& control, bool managed) {
++    if (!managed) {
++      SetQuadSubdivision(m_d3d11Options);
++      return;
++    }
++
++    D3D11Options options(Config{});
++    std::istringstream stream(control);
++    std::string protocol, session, extra;
++    unsigned enabled = 0, analyze = 0, distance = 0;
++    if (stream >> protocol >> enabled >> analyze >> distance >> session
++     && protocol == "RSQS1" && enabled == 1 && analyze <= 2 && distance <= 1
++     && !(stream >> extra) && session.rfind("session-", 0) == 0 && session.size() > 8
++     && session.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") == std::string::npos) {
++      options.quadSubdivisionManaged = true;
++      options.quadSubdivisionAnalysisPath = quadIpcPath() + "/" + session;
++      options.quadSubdivisionAnalyze = analyze != 0;
++      options.quadSubdivisionAnalyzeFull = analyze == 2;
++      options.quadSubdivisionDistance = distance != 0;
++    }
++
++    SetQuadSubdivision(options);
++  }
++
++
++  void D3D11Device::RunQuadIpc(std::string lastControl) {
++    bool managed = !lastControl.empty();
++    std::unique_lock lock(m_quadIpcMutex);
++    while (!m_quadIpcWake.wait_for(lock, std::chrono::milliseconds(100), [&] { return m_quadIpcStop; })) {
++      lock.unlock();
++      try {
++        auto control = ReadQuadControl();
++        if (control != lastControl) {
++          managed |= !control.empty();
++          ApplyQuadControl(control, managed);
++          lastControl = std::move(control);
++        }
++      } catch (const std::exception& error) {
++        Logger::warn(str::format("D3D11 quad IPC: ", error.what()));
++      } catch (const DxvkError& error) {
++        Logger::warn(str::format("D3D11 quad IPC: ", error.message()));
++      }
++      lock.lock();
++    }
++  }
++
++
+   ULONG STDMETHODCALLTYPE D3D11Device::AddRef() {
+     return m_container->AddRef();
+   }
+@@ -125,8 +247,10 @@ namespace dxvk {
+       if (!(desc.MiscFlags & D3D11_RESOURCE_MISC_TILE_POOL))
+         m_initializer->InitBuffer(buffer.ptr(), pInitialData);
+ 
+-      if (m_quadSubdivision && pInitialData && pInitialData->pSysMem)
+-        m_quadSubdivision->updateBuffer(*buffer.ptr(), 0, desc.ByteWidth, pInitialData->pSysMem, false);
++      if (pInitialData && pInitialData->pSysMem) {
++        if (auto subdivision = GetQuadSubdivision())
++          subdivision->updateBuffer(*buffer.ptr(), 0, desc.ByteWidth, pInitialData->pSysMem, false);
++      }
+ 
+       *ppBuffer = buffer.ref();
+       return S_OK;
+@@ -794,7 +918,7 @@ namespace dxvk {
+       auto layout = new D3D11InputLayout(this,
+         attrCount, attrList.data(), bindCount, bindList.data());
+ 
+-      if (m_quadSubdivision) {
++      if (auto subdivision = GetQuadSubdivision()) {
+         layout->quadSignature = Sha1Hash::compute(isgnChunk.getData(0), isgnChunk.getSize());
+         layout->quadAttributeDescriptions.reserve(attrCount);
+ 
+@@ -864,7 +988,7 @@ namespace dxvk {
+     
+     auto shader = new D3D11VertexShader(this, module);
+ 
+-    if (m_quadSubdivision) {
++    if (auto subdivision = GetQuadSubdivision()) {
+       dxbc_spv::dxbc::Container container(pShaderBytecode, BytecodeLength);
+       auto signature = container.getInputSignatureChunk();
+ 
+@@ -872,15 +996,15 @@ namespace dxvk {
+         shader->quadSignature = Sha1Hash::compute(signature.getData(0), signature.getSize());
+ 
+       shader->quadDigest = Sha1Hash::compute(pShaderBytecode, BytecodeLength);
+-      if (m_d3d11Options.quadSubdivisionAnalyze || !m_d3d11Options.quadSubdivisionAnalysisPath.empty()) {
++      if (subdivision->analyzesPlanes() || subdivision->hasLiveProfiles()) {
+         try {
+           shader->quadTransform = findQuadTransform(pShaderBytecode, BytecodeLength, nullptr,
+-            m_d3d11Options.quadSubdivisionAnalyze ? &shader->quadPlaneModel : nullptr);
++            subdivision->analyzesPlanes() ? &shader->quadPlaneModel : nullptr);
+         } catch (const std::bad_alloc&) { }
+       }
+ 
+-      shader->quadAnalysisCode = m_quadSubdivision->retainAnalysisCode(pShaderBytecode, BytecodeLength);
+-      m_quadSubdivision->captureShader(VK_SHADER_STAGE_VERTEX_BIT, shader->quadDigest, pShaderBytecode, BytecodeLength);
++      shader->quadAnalysisCode = subdivision->retainAnalysisCode(pShaderBytecode, BytecodeLength);
++      subdivision->captureShader(VK_SHADER_STAGE_VERTEX_BIT, shader->quadDigest, pShaderBytecode, BytecodeLength);
+     }
+ 
+     *ppVertexShader = ref(shader);
+@@ -1015,10 +1139,10 @@ namespace dxvk {
+     
+     auto shader = new D3D11PixelShader(this, module);
+ 
+-    if (m_quadSubdivision) {
++    if (auto subdivision = GetQuadSubdivision()) {
+       shader->quadDigest = Sha1Hash::compute(pShaderBytecode, BytecodeLength);
+-      shader->quadAnalysisCode = m_quadSubdivision->retainAnalysisCode(pShaderBytecode, BytecodeLength);
+-      m_quadSubdivision->captureShader(VK_SHADER_STAGE_FRAGMENT_BIT, shader->quadDigest, pShaderBytecode, BytecodeLength);
++      shader->quadAnalysisCode = subdivision->retainAnalysisCode(pShaderBytecode, BytecodeLength);
++      subdivision->captureShader(VK_SHADER_STAGE_FRAGMENT_BIT, shader->quadDigest, pShaderBytecode, BytecodeLength);
+     }
+ 
+     *ppPixelShader = ref(shader);
+diff --git a/src/d3d11/d3d11_device.h b/src/d3d11/d3d11_device.h
+index dc2cff42..a23a82af 100644
+--- a/src/d3d11/d3d11_device.h
++++ b/src/d3d11/d3d11_device.h
+@@ -456,8 +456,10 @@ namespace dxvk {
+       return DxvkCsChunkRef(chunk, &m_csChunkPool);
+     }
+     
+-    D3D11QuadSubdivision* GetQuadSubdivision() const {
+-      return m_quadSubdivision.get();
++    std::shared_ptr<D3D11QuadSubdivision> GetQuadSubdivision() const {
++      if (likely(!m_quadActive.load(std::memory_order_acquire)))
++        return {};
++      return std::atomic_load_explicit(&m_quadSubdivision, std::memory_order_acquire);
+     }
+ 
+     const D3D11Options* GetOptions() const {
+@@ -510,7 +512,17 @@ namespace dxvk {
+     const DXGIVkFormatTable         m_d3d11Formats;
+     const D3D11Options              m_d3d11Options;
+ 
+-    std::unique_ptr<D3D11QuadSubdivision> m_quadSubdivision;
++    std::shared_ptr<D3D11QuadSubdivision> m_quadSubdivision;
++    std::atomic<bool> m_quadActive = { false };
++    dxvk::mutex m_quadIpcMutex;
++    dxvk::condition_variable m_quadIpcWake;
++    bool m_quadIpcStop = false;
++    dxvk::thread m_quadIpcThread;
++
++    void RunQuadIpc(std::string lastControl);
++    std::string ReadQuadControl() const;
++    void ApplyQuadControl(const std::string& control, bool managed);
++    void SetQuadSubdivision(const D3D11Options& options);
+ 
+     DxvkShaderOptions               m_shaderOptions = { };
+ 
+diff --git a/src/d3d11/d3d11_options.h b/src/d3d11/d3d11_options.h
+index ffab9eb2..61d54d72 100644
+--- a/src/d3d11/d3d11_options.h
++++ b/src/d3d11/d3d11_options.h
+@@ -112,6 +112,7 @@ namespace dxvk {
+     bool quadSubdivisionDiagnostics = false;
+     bool quadSubdivisionAnalyze = false;
+     bool quadSubdivisionAnalyzeFull = false;
++    bool quadSubdivisionManaged = false;
+     std::string quadSubdivisionAnalysisPath;
+     std::string quadSubdivisionHide;
+     std::string quadSubdivisionCapture;
+diff --git a/src/d3d11/d3d11_quad_analysis.cpp b/src/d3d11/d3d11_quad_analysis.cpp
+index 1f1973eb..546316ca 100644
+--- a/src/d3d11/d3d11_quad_analysis.cpp
++++ b/src/d3d11/d3d11_quad_analysis.cpp
+@@ -585,10 +585,10 @@ namespace dxvk {
+   }
+ 
+ 
+-  D3D11QuadAnalysis::D3D11QuadAnalysis(std::string path, bool verifiedOnly)
++  D3D11QuadAnalysis::D3D11QuadAnalysis(std::string path, bool verifiedOnly, bool managed)
+   : m_verifiedOnly(verifiedOnly) {
+     if (!path.empty())
+-      m_directories.emplace(str::topath(path.c_str()).c_str());
++      m_directories.emplace(str::topath(path.c_str()), managed);
+ 
+     m_worker = dxvk::thread([this] { run(); });
+     m_worker.set_priority(ThreadPriority::Lowest);
+@@ -734,7 +734,7 @@ namespace dxvk {
+           m_ready.wait(lock, ready);
+         }
+ 
+-        if (m_jobs.empty() && m_stopping)
++        if (m_stopping)
+           return;
+         if (!m_jobs.empty()) {
+           job = std::move(m_jobs.front());
+diff --git a/src/d3d11/d3d11_quad_analysis.h b/src/d3d11/d3d11_quad_analysis.h
+index 67f42590..91e780e6 100644
+--- a/src/d3d11/d3d11_quad_analysis.h
++++ b/src/d3d11/d3d11_quad_analysis.h
+@@ -42,7 +42,7 @@ namespace dxvk {
+       bool reported = false;
+     };
+ 
+-    explicit D3D11QuadAnalysis(std::string path, bool verifiedOnly = false);
++    explicit D3D11QuadAnalysis(std::string path, bool verifiedOnly = false, bool managed = false);
+     ~D3D11QuadAnalysis();
+ 
+     Code retainCode(const void* bytecode, size_t size);
+diff --git a/src/d3d11/d3d11_quad_profiles.cpp b/src/d3d11/d3d11_quad_profiles.cpp
+index 633a9baa..11b26b0f 100644
+--- a/src/d3d11/d3d11_quad_profiles.cpp
++++ b/src/d3d11/d3d11_quad_profiles.cpp
+@@ -84,19 +84,13 @@ namespace dxvk {
+         items.push_back(item);
+     }
+ 
+-    void readProfileFile(const std::filesystem::path& path, Role role, D3D11QuadLiveProfiles& profiles) {
+-      std::ifstream stream(path, std::ios::binary);
+-      std::array<char, MaxFileBytes + 1> contents;
+-      stream.read(contents.data(), contents.size());
+-      if (stream.bad() || !stream.eof() || size_t(stream.gcount()) > MaxFileBytes)
+-        return;
+-
+-      std::string_view lines(contents.data(), size_t(stream.gcount()));
++    void readProfileContents(std::string_view lines, Role role, D3D11QuadLiveProfiles& profiles) {
++      auto contents = lines;
+       bool report = take(lines, '\n') == "# Plane analysis report";
+       if (!report && role != Role::Hidden)
+         return;
+       if (!report)
+-        lines = std::string_view(contents.data(), size_t(stream.gcount()));
++        lines = contents;
+ 
+       std::string_view shape;
+       uint32_t triangles = 0;
+@@ -176,6 +170,16 @@ namespace dxvk {
+           triangles, quad, planarTriangles, bool(model), manualWorldSize, manualSplitSize, uint8_t(topologyTag) });
+     }
+ 
++    void readProfileFile(const std::filesystem::path& path, Role role, D3D11QuadLiveProfiles& profiles) {
++      std::ifstream stream(path, std::ios::binary);
++      std::array<char, MaxFileBytes + 1> contents;
++      stream.read(contents.data(), contents.size());
++      if (stream.bad() || !stream.eof() || size_t(stream.gcount()) > MaxFileBytes)
++        return;
++
++      readProfileContents(std::string_view(contents.data(), size_t(stream.gcount())), role, profiles);
++    }
++
+     bool isProfileDirectory(const std::filesystem::path& path) {
+       std::error_code ignored;
+       return std::filesystem::is_directory(std::filesystem::symlink_status(path, ignored));
+@@ -221,8 +225,8 @@ namespace dxvk {
+     return parseDigest(vs, pair[0]) && parseDigest(trim(text), pair[1]);
+   }
+ 
+-  D3D11QuadProfileDirectory::D3D11QuadProfileDirectory(std::filesystem::path root)
+-  : m_root(std::move(root)) { }
++  D3D11QuadProfileDirectory::D3D11QuadProfileDirectory(std::filesystem::path root, bool managed)
++  : m_root(std::move(root)), m_managed(managed) { }
+ 
+   bool D3D11QuadProfileDirectory::create(std::error_code& error) const {
+     auto verified = m_root / VerifiedFolder.name;
+@@ -250,10 +254,30 @@ namespace dxvk {
+   }
+ 
+   std::optional<D3D11QuadLiveProfiles> D3D11QuadProfileDirectory::read(std::error_code& error, bool verifiedOnly) const {
++    D3D11QuadLiveProfiles result;
++    if (m_managed) {
++      constexpr size_t MaxPacket = 1u << 20;
++      std::ifstream stream(m_root / "profiles", std::ios::binary);
++      std::string packet(MaxPacket + 1, '\0');
++      stream.read(packet.data(), packet.size());
++      if (stream.bad() || !stream.eof() || size_t(stream.gcount()) > MaxPacket) {
++        error = std::make_error_code(std::errc::io_error);
++        return { };
++      }
++      std::string_view records(packet.data(), size_t(stream.gcount()));
++      while (!records.empty()) {
++        auto record = take(records, '\x1e');
++        if (record.size() < 2 || record.size() > MaxFileBytes + 1)
++          continue;
++        if (record.front() == 'V')
++          readProfileContents(record.substr(1), Role::Verified, result);
++        else if (record.front() == 'H' && !verifiedOnly)
++          readProfileContents(record.substr(1), Role::Hidden, result);
++      }
++      return result;
++    }
+     if (!create(error))
+       return { };
+-
+-    D3D11QuadLiveProfiles result;
+     for (auto folder : Folders) {
+       if (folder.role != Role::Verified && (verifiedOnly || folder.role != Role::Hidden))
+         continue;
+@@ -314,7 +338,7 @@ namespace dxvk {
+ 
+   bool D3D11QuadProfileDirectory::writeSuggestion(
+           const std::string& name, const std::string& contents, std::error_code& error) const {
+-    if (!create(error))
++    if (!m_managed && !create(error))
+       return false;
+ 
+     for (auto folder : Folders) {
+diff --git a/src/d3d11/d3d11_quad_profiles.h b/src/d3d11/d3d11_quad_profiles.h
+index ac6cf7ea..f033970e 100644
+--- a/src/d3d11/d3d11_quad_profiles.h
++++ b/src/d3d11/d3d11_quad_profiles.h
+@@ -55,7 +55,7 @@ namespace dxvk {
+ 
+   class D3D11QuadProfileDirectory {
+   public:
+-    explicit D3D11QuadProfileDirectory(std::filesystem::path root);
++    explicit D3D11QuadProfileDirectory(std::filesystem::path root, bool managed = false);
+ 
+     bool create(std::error_code& error) const;
+     std::optional<D3D11QuadLiveProfiles> read(std::error_code& error, bool verifiedOnly = false) const;
+@@ -64,6 +64,7 @@ namespace dxvk {
+ 
+   private:
+     std::filesystem::path m_root;
++    bool m_managed;
+     bool writeSuggestion(const std::string& name, const std::string& contents, std::error_code& error) const;
+   };
+ 
+diff --git a/src/d3d11/d3d11_quad_subdivision.cpp b/src/d3d11/d3d11_quad_subdivision.cpp
+index aa0fd4fa..f8eb31ce 100644
+--- a/src/d3d11/d3d11_quad_subdivision.cpp
++++ b/src/d3d11/d3d11_quad_subdivision.cpp
+@@ -588,7 +588,7 @@ namespace dxvk {
+ 
+     if (m_analyze || m_liveDirectories) {
+       try {
+-        m_analysis = std::make_unique<D3D11QuadAnalysis>(options.quadSubdivisionAnalysisPath, !m_analyze);
++        m_analysis = std::make_unique<D3D11QuadAnalysis>(options.quadSubdivisionAnalysisPath, !m_analyze, options.quadSubdivisionManaged);
+         if (m_analyze)
+           Logger::info(m_analyzeFull ? "D3D11 quad analysis: full mode" : "D3D11 quad analysis: primitive mode");
+       } catch (const std::exception& e) {
+diff --git a/src/d3d11/d3d11_quad_subdivision.h b/src/d3d11/d3d11_quad_subdivision.h
+index f13567cc..55caad91 100644
+--- a/src/d3d11/d3d11_quad_subdivision.h
++++ b/src/d3d11/d3d11_quad_subdivision.h
+@@ -60,6 +60,8 @@ namespace dxvk {
+     D3D11QuadSubdivision(const D3D11Options& options);
+     ~D3D11QuadSubdivision();
+ 
++    bool hasLiveProfiles() const { return m_liveDirectories; }
++
+     bool enabled() const {
+       return m_analysis || m_distance;
+     }
+-- 
+2.56.1
+
