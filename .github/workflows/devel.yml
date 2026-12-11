@@ -1,43 +1,36 @@
 name: Development
 
-on: workflow_dispatch
+on:
+  push:
+    branches: [dfr, quad-subdivision, rs-patches]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.ref_name }}
+  group: rs-development-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   version:
-    name: Version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
-      tag_abbrev: ${{ steps.version.outputs.tag_abbrev }}
-      tag_offset: ${{ steps.version.outputs.tag_offset }}
-      sha_short: ${{ steps.version.outputs.sha_short }}
-      full_desc: ${{ steps.version.outputs.full_desc }}
-      branch: ${{ steps.version.outputs.branch }}
+      name: ${{ steps.version.outputs.name }}
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
-      with:
-        fetch-depth: 0
-        fetch-tags: true
-
-    - name: Version
-      id: version
-      shell: bash
-      run: |
-        tag_abbrev=$(git describe --tags --abbrev=0)
-        echo "tag_abbrev=$tag_abbrev" >> $GITHUB_OUTPUT
-        echo "tag_offset=$(git rev-list $tag_abbrev..HEAD --count)" >> $GITHUB_OUTPUT
-        echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
-        echo "full_desc=$(git describe --long --tags)" >> $GITHUB_OUTPUT
-        echo "branch=${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}" >> $GITHUB_OUTPUT
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Name build
+        id: version
+        shell: bash
+        run: |
+          variant=$(<patches/dxvk/rs-variant)
+          case "$variant" in dfr|quad-subdivision|rs-patches) ;; *) exit 1 ;; esac
+          printf 'name=%s-%s-dev-%s-x86_64\n' "$(<VERSION)" "$variant" "${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build
     needs: version
     uses: ./.github/workflows/_job_build.yml
     with:
-      name: ${{ needs.version.outputs.full_desc }}-${{ needs.version.outputs.branch }}
-
+      name: ${{ needs.version.outputs.name }}

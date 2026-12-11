@@ -34,7 +34,7 @@ jobs:
             /usr/local/.ghcup
 
       - name: Prepare host
-        run: sudo apt update && sudo apt-get install -y ccache fontforge-nox
+        run: sudo apt update && sudo apt-get install -y ccache fontforge-nox zstd
 
       - name: Restore cache
         id: ccache-restore
@@ -50,21 +50,25 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
           submodules: false
 
       - name: Patch
         run: |
           git submodule update --init --filter=tree:0 --recursive
-          # apply proton-ge-custom patches
-          ./patches/protonprep-valve-staging.sh || true
+          # Fail immediately on an RS merge or GE DXVK patch error.
+          bash ./patches/dxvk/prepare-rs.sh
+          # Preserve upstream behavior for the remaining component patches.
+          RS_DXVK_PREPARED=1 ./patches/protonprep-valve-staging.sh || true
           # strip binaries at compile time to save space in the runner
           patch -Np1 -i ./.github/patches/0001-build-strip-binaries-early.patch
           mkdir ./build
 
       - name: Configure
         working-directory: ./build
-        run: |
-          ../configure.sh --build-name=${{ inputs.name }} --container-engine=docker
+        env:
+          BUILD_NAME: ${{ inputs.name }}
+        run: ../configure.sh --build-name="$BUILD_NAME" --container-engine=docker
 
       - name: Make ${{ inputs.name }}
         working-directory: ./build
@@ -79,15 +83,45 @@ jobs:
           path: ~/.ccache
           key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
 
-      - name: Upload artifact ${{ inputs.name }}.tar.gz
+      - name: Package zstd archive
+        working-directory: ./build
+        env:
+          BUILD_NAME: ${{ inputs.name }}
+        shell: bash
+        run: |
+          variant=$(<../patches/dxvk/rs-variant)
+          for arch in i386-windows x86_64-windows; do
+            dll="$BUILD_NAME/files/lib/wine/dxvk/$arch/d3d11.dll"
+            test -s "$dll"
+            if [[ $variant == dfr || $variant == rs-patches ]]; then
+              grep -aFq 'vrchat_dfr_settings' "$dll"
+            elif grep -aFq 'vrchat_dfr_settings' "$dll"; then
+              echo "::error::Unexpected DFR settings in $dll"
+              exit 1
+            fi
+            if [[ $variant == quad-subdivision || $variant == rs-patches ]]; then
+              grep -aFq 'd3d11.quadSubdivision' "$dll"
+            elif grep -aFq 'd3d11.quadSubdivision' "$dll"; then
+              echo "::error::Unexpected quad subdivision in $dll"
+              exit 1
+            fi
+          done
+          {
+            printf 'GE-Proton commit: %s\n' "$(git -C .. rev-parse HEAD)"
+            printf 'DXVK variant: %s\n' "$variant"
+            printf 'Prepared DXVK commit: %s\n' "$(git -C ../dxvk rev-parse HEAD)"
+            cat ../patches/dxvk/rs-refs
+          } > "$BUILD_NAME/RS-PATCHES-BUILD.txt"
+          tar -cf - "$BUILD_NAME" | zstd -T0 -8 -q -o "$BUILD_NAME.tar.zst"
+          zstd -t "$BUILD_NAME.tar.zst"
+          sha512sum "$BUILD_NAME.tar.zst" > "$BUILD_NAME.sha512sum"
+
+      - name: Upload build and checksum
         uses: actions/upload-artifact@v5
         with:
-          name: ${{ inputs.name }}.tar.gz
-          path: ./build/${{ inputs.name }}.tar.gz
-
-      - name: Upload artifact ${{ inputs.name }}.sha512sum
-        uses: actions/upload-artifact@v5
-        with:
-          name: ${{ inputs.name }}.sha512sum
-          path: ./build/${{ inputs.name }}.sha512sum
-
+          name: ${{ inputs.name }}
+          path: |
+            ./build/${{ inputs.name }}.tar.zst
+            ./build/${{ inputs.name }}.sha512sum
+          if-no-files-found: error
+          compression-level: 0
