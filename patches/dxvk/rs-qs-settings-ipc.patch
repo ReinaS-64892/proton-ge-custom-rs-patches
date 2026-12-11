@@ -1,7 +1,7 @@
 From 69c9b5fb1a4b257824f964989a121e7a11aa3cbc Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:16:52 +0900
-Subject: [PATCH 1/3] [d3d11] Control quad subdivision through manager IPC
+Subject: [PATCH 1/4] [d3d11] Control quad subdivision through manager IPC
 
 ---
  QUAD_SUBDIVISION.md                  |   8 ++
@@ -557,7 +557,7 @@ index f13567cc..55caad91 100644
 From dfb250c44ece262a78a40d32c2fb8b0ad7b31d12 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:18:43 +0900
-Subject: [PATCH 2/3] [d3d11] Discard stale quad snapshots after IPC disable
+Subject: [PATCH 2/4] [d3d11] Discard stale quad snapshots after IPC disable
 
 ---
  src/d3d11/d3d11_buffer.cpp           |  3 +--
@@ -775,7 +775,7 @@ index 55caad91..71d0a138 100644
 From 25a4273763b522ec81417794e6985abc871455e6 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:50:57 +0900
-Subject: [PATCH 3/3] [d3d11] Recover quad input layouts created before IPC
+Subject: [PATCH 3/4] [d3d11] Recover quad input layouts created before IPC
  enable
 
 ---
@@ -1006,6 +1006,499 @@ index 7cd83842..22466763 100644
  
      const uint32_t attributeCount = layout->GetAttributeCount();
      uint32_t position = layout->quadPositionAttribute;
+-- 
+2.56.1
+
+
+From 17c77fa4187ec0d06c30e359671aa850f923e597 Mon Sep 17 00:00:00 2001
+From: OpenAI Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 04:03:23 +0900
+Subject: [PATCH 4/4] [d3d11] Read back missing quad geometry asynchronously
+
+---
+ QUAD_SUBDIVISION.md                  |   6 +
+ src/d3d11/d3d11_context.cpp          |  11 +-
+ src/d3d11/d3d11_quad_plane_probe.h   |  18 +++
+ src/d3d11/d3d11_quad_subdivision.cpp | 229 ++++++++++++++++++++++++---
+ src/d3d11/d3d11_quad_subdivision.h   |  29 +++-
+ tests/quad_readback_range.cpp        |  36 +++++
+ 6 files changed, 305 insertions(+), 24 deletions(-)
+ create mode 100644 tests/quad_readback_range.cpp
+
+diff --git a/QUAD_SUBDIVISION.md b/QUAD_SUBDIVISION.md
+index 4c373259..dc8a528f 100644
+--- a/QUAD_SUBDIVISION.md
++++ b/QUAD_SUBDIVISION.md
+@@ -231,3 +231,9 @@ Manager は `/dev/shm/vrchat_qs/control` に `RSQS1 <enabled> <analysis> <distan
+ セッション内の `profiles` は、先頭に `V`（分割対象）または `H`（一時非表示）を付けた既存の Plane analysis report を `0x1e` で区切る。非表示は解析中だけ適用する。解析候補は同セッションの一時ディレクトリ `suggestion/` に返す。ユーザーが承認したレポートを設定ディレクトリに保存するのは Manager の役割。
+ 
+ 完全に無効な間は QS 用のシェーダーおよびバッファの情報を採取しない。無効中に作成済みの素材を解析・分割するには、有効化してから再ロードする。
++
++### GPU バッファの非同期読み戻し
++
++承認済み距離分割の描画に一致し、CPU 側で必要な範囲を読めない場合に限り、GPU から読み戻す。インデックス範囲を先に読み、実際に参照する頂点の範囲を求める。元の描画はコピー完了まで継続し、取得したデータの形状ハッシュが承認済みレポートと一致した場合に分割を行う。
++
++読み戻し対象は CPU 側から変更を追跡できる頂点・インデックスバッファ。描画あたり最大4,096要素を調べ、コピーは範囲あたり1 MiB、同時に保持する範囲は16件まで。バッファの変更を検出した場合は古いコピーを再利用しない。ログの `queued asynchronous GPU geometry readback` は読み戻しの予約、`quad distance: using` は分割後の描画を示す。
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+index 3c4aeeb3..4bfa2e00 100644
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -3574,7 +3574,16 @@ namespace dxvk {
+     if (subdivision->analyzesPlanes() && subdivision->inspectPlane(m_state, draw, indexed, statisticsActive))
+       return true;
+ 
+-    auto result = subdivision->prepareDraw(*m_parent, m_state, draw, statisticsActive, indexed);
++    std::vector<D3D11QuadSubdivision::ReadbackCopy> readbacks;
++    auto result = subdivision->prepareDraw(*m_parent, m_state, draw, statisticsActive, indexed, readbacks);
++    if (!readbacks.empty()) {
++      EmitCs([cCopies = std::move(readbacks)] (DxvkContext* ctx) {
++        for (const auto& copy : cCopies) {
++          ctx->copyBuffer(copy.staging, 0, copy.source, copy.offset, copy.size);
++          ctx->signal(copy.ready, 1u);
++        }
++      });
++    }
+     if (result.hidden)
+       return true;
+ 
+diff --git a/src/d3d11/d3d11_quad_plane_probe.h b/src/d3d11/d3d11_quad_plane_probe.h
+index 4dc61a94..650b3a01 100644
+--- a/src/d3d11/d3d11_quad_plane_probe.h
++++ b/src/d3d11/d3d11_quad_plane_probe.h
+@@ -1,9 +1,11 @@
+ #pragma once
+ 
++#include <algorithm>
+ #include <cstdint>
+ #include <cstring>
+ #include <memory>
+ #include <optional>
++#include <utility>
+ #include <vector>
+ 
+ #include "../util/sha1/sha1_util.h"
+@@ -102,6 +104,22 @@ namespace dxvk {
+     return true;
+   }
+ 
++  inline std::optional<std::pair<uint32_t, uint32_t>>
++  quadPlaneVertexRange(const D3D11QuadPlaneDraw& draw, const uint8_t* indices) {
++    if (draw.indexSize && !indices)
++      return std::nullopt;
++
++    uint32_t first = UINT32_MAX;
++    uint32_t last = 0;
++    if (!visitPlaneVertices(draw, indices, [&] (uint32_t vertex) {
++          first = std::min(first, vertex);
++          last = std::max(last, vertex);
++          return true;
++        }) || first > last)
++      return std::nullopt;
++    return std::make_pair(first, last);
++  }
++
+   enum class D3D11QuadPrimitive { None, Quad, Plane };
+ 
+   const char* quadPrimitiveName(D3D11QuadPrimitive primitive);
+diff --git a/src/d3d11/d3d11_quad_subdivision.cpp b/src/d3d11/d3d11_quad_subdivision.cpp
+index 22466763..98263ebd 100644
+--- a/src/d3d11/d3d11_quad_subdivision.cpp
++++ b/src/d3d11/d3d11_quad_subdivision.cpp
+@@ -122,10 +122,12 @@ namespace dxvk {
+       VertexFields fields = { };
+       std::optional<Sha1Hash> capturedVertices = std::nullopt;
+       std::vector<InputStream> streams;
++      uint64_t readbackEpoch = 0;
+ 
+       bool operator==(const PlanarKey& other) const {
+         return draw == other.draw && shaders == other.shaders && fields == other.fields
+-            && capturedVertices == other.capturedVertices && streams == other.streams;
++            && capturedVertices == other.capturedVertices && streams == other.streams
++            && readbackEpoch == other.readbackEpoch;
+       }
+     };
+ 
+@@ -771,6 +773,96 @@ namespace dxvk {
+   }
+ 
+ 
++  D3D11QuadPlaneDraw::Snapshot D3D11QuadSubdivision::readbackBuffer(
++          const Rc<DxvkDevice>& device, const D3D11Buffer& buffer, uint64_t begin, uint64_t end,
++          std::vector<ReadbackCopy>& copies, bool& pending) {
++    constexpr uint32_t MaxReadbackBytes = 1u << 20;
++    constexpr size_t MaxReadbacks = 16;
++    if (begin >= end || end > buffer.Desc()->ByteWidth || end - begin > MaxReadbackBytes)
++      return { };
++
++    if (auto snapshot = planeSnapshot(buffer, begin, end - begin);
++        snapshot.range(begin, end - begin))
++      return snapshot;
++
++    // Only track resources whose writes are observed by D3D11. External,
++    // sparse, stream-output and UAV writes cannot safely reuse a CPU copy.
++    const auto& desc = *buffer.Desc();
++    constexpr UINT GeometryFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER;
++    if (!(desc.BindFlags & GeometryFlags)
++     || (desc.BindFlags & ~(GeometryFlags | D3D11_BIND_SHADER_RESOURCE))
++     || (desc.Usage != D3D11_USAGE_IMMUTABLE && desc.Usage != D3D11_USAGE_DEFAULT)
++     || desc.MiscFlags || buffer.m_quadDataExternal.load(std::memory_order_relaxed))
++      return { };
++
++    // A 16-bit index range can begin or end on a half word.
++    const auto offset = uint32_t(begin) & ~3u;
++    const auto endOffset = std::min<uint64_t>(desc.ByteWidth, (end + 3u) & ~uint64_t(3u));
++    const auto size = uint32_t(endOffset - offset);
++    if (size > MaxReadbackBytes)
++      return { };
++
++    const auto cookie = buffer.GetCookie();
++    const auto revision = buffer.m_quadRevision.load(std::memory_order_relaxed);
++    const auto epoch = desc.Usage == D3D11_USAGE_IMMUTABLE ? 0u
++      : m_bufferEpoch.load(std::memory_order_relaxed);
++    for (const auto& entry : m_readbacks) {
++      if (entry->cookie != cookie || entry->revision != revision || entry->epoch != epoch
++       || entry->offset > begin || uint64_t(entry->offset) + entry->size < end)
++        continue;
++
++      if (!entry->ready->value()) {
++        pending = true;
++        return { };
++      }
++      auto* bytes = static_cast<const uint8_t*>(entry->staging->mapPtr(0));
++      return { std::shared_ptr<const uint8_t[]>(entry, bytes),
++               entry->offset, entry->offset + entry->size, entry->offset };
++    }
++
++    if (m_readbacks.size() >= MaxReadbacks) {
++      auto victim = std::find_if(m_readbacks.begin(), m_readbacks.end(), [] (const auto& entry) {
++        return entry.use_count() == 1 && entry->ready->value();
++      });
++      if (victim == m_readbacks.end()) {
++        pending = true;
++        return { };
++      }
++      m_readbacks.erase(victim);
++    }
++
++    try {
++      DxvkBufferCreateInfo info = { };
++      info.size = size;
++      info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++      info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
++      info.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
++      auto staging = device->createBuffer(info,
++        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++      if (!staging->mapPtr(0))
++        return { };
++
++      Rc<sync::Fence> ready(new sync::Fence());
++      m_readbacks.push_back(std::make_shared<Readback>(Readback {
++        cookie, revision, epoch, offset, size, staging, ready }));
++      try {
++        copies.push_back({ buffer.GetBuffer(), std::move(staging), std::move(ready), offset, size });
++      } catch (...) {
++        m_readbacks.pop_back();
++        throw;
++      }
++      pending = true;
++      if (!m_reportedReadback) {
++        m_reportedReadback = true;
++        Logger::info("D3D11 quad distance: queued asynchronous GPU geometry readback");
++      }
++    } catch (const std::bad_alloc&) {
++    } catch (const DxvkError&) {
++    }
++    return { };
++  }
++
++
+   bool D3D11QuadSubdivision::readQuad(
+           Quad& quad, BufferData vertices, uint32_t vertexOffset,
+           BufferData indices, uint32_t indexOffset,
+@@ -1615,7 +1707,8 @@ namespace dxvk {
+ 
+   D3D11QuadSubdivision::DrawResult D3D11QuadSubdivision::prepareDraw(
+           D3D11Device& device, const D3D11ContextState& state,
+-          const VkDrawIndexedIndirectCommand& draw, bool statisticsActive, bool indexed) {
++          const VkDrawIndexedIndirectCommand& draw, bool statisticsActive, bool indexed,
++          std::vector<ReadbackCopy>& readbacks) {
+     bool trianglePatch = m_distance && isTrianglePatchDraw(state);
+     if (!trianglePatch && !m_analyze && m_liveDirectories && m_analysis && (state.gs || state.hs || state.ds))
+       inspectPlane(state, draw, indexed, statisticsActive);
+@@ -1900,6 +1993,54 @@ namespace dxvk {
+       return BufferData { range.data, buffer.m_quadKnownEnd, buffer.m_quadKnownBegin };
+     };
+     uint32_t indexSize = indexed ? (ib.format == DXGI_FORMAT_R16_UINT ? 2u : 4u) : 0;
++    auto makeDraw = [&] {
++      D3D11QuadPlaneDraw source;
++      source.count = draw.indexCount;
++      source.strip = strip;
++      source.patchPoints = trianglePatch ? 3u : 0u;
++      source.first = draw.firstIndex;
++      source.baseVertex = draw.vertexOffset;
++      source.vertexOffset = vb.offset;
++      source.stride = quad.stride;
++      source.indexOffset = indexed ? ib.offset : 0;
++      source.indexSize = indexSize;
++      return source;
++    };
++
++    auto indexBegin = uint64_t(indexed ? ib.offset : 0u) + uint64_t(draw.firstIndex) * indexSize;
++    auto indexEnd = [&] (const D3D11QuadPlaneDraw& source) {
++      return indexBegin + uint64_t(source.elementCount()) * indexSize;
++    };
++
++    auto snapshotData = [] (const D3D11QuadPlaneDraw::Snapshot& snapshot) -> BufferData {
++      if (!snapshot.bytes)
++        return { };
++      return { snapshot.bytes.get() + (snapshot.begin - snapshot.storageOffset), snapshot.end, snapshot.begin };
++    };
++
++    constexpr uint32_t MaxReadbackElements = 4096;
++    auto vertexRange = [&] (const D3D11QuadPlaneDraw& source, const BufferData& indices)
++        -> std::optional<std::pair<uint32_t, uint32_t>> {
++      if (!source.elementCount() || source.elementCount() > MaxReadbackElements)
++        return std::nullopt;
++
++      const uint8_t* indexData = nullptr;
++      if (indexed) {
++        if (!indices.data || !indices.contains(indexBegin, indexEnd(source) - indexBegin))
++          return std::nullopt;
++        indexData = indices.data + (indexBegin - indices.first);
++      }
++
++      return quadPlaneVertexRange(source, indexData);
++    };
++
++    auto stageVertices = [&] (const D3D11Buffer& buffer, uint32_t offset, uint32_t stride,
++                             const std::pair<uint32_t, uint32_t>& range, bool& pending) {
++      return readbackBuffer(device.GetDXVKDevice(), buffer,
++        uint64_t(offset) + uint64_t(range.first) * stride,
++        uint64_t(offset) + (uint64_t(range.second) + 1u) * stride, readbacks, pending);
++    };
++
+     bool buffered = planar || flexible || manual;
+     if (!buffered) {
+       auto vertices = known(*vb.buffer.ptr());
+@@ -1909,6 +2050,24 @@ namespace dxvk {
+         vertices = mappedBufferData(*vb.buffer.ptr());
+       if (indexed && !indices.data)
+         indices = mappedBufferData(*ib.buffer.ptr());
++      D3D11QuadPlaneDraw::Snapshot stagedVertices, stagedIndices;
++      if ((!vertices.data || (indexed && !indices.data)) && approved && m_distance) {
++        auto source = makeDraw();
++        bool pending = false;
++        if (indexed && (!indices.data || !indices.contains(indexBegin, indexEnd(source) - indexBegin))) {
++          stagedIndices = readbackBuffer(device.GetDXVKDevice(), *ib.buffer.ptr(),
++            indexBegin, indexEnd(source), readbacks, pending);
++          indices = snapshotData(stagedIndices);
++        }
++        if (!vertices.data) {
++          if (auto range = vertexRange(source, indices)) {
++            stagedVertices = stageVertices(*vb.buffer.ptr(), vb.offset, vb.stride, *range, pending);
++            vertices = snapshotData(stagedVertices);
++          }
++        }
++        if (pending)
++          return { };
++      }
+       if (!vertices.data || (indexed && !indices.data))
+         return unsupported(&Counters::dataUnknown, "source vertex or index data unavailable");
+ 
+@@ -1986,19 +2145,10 @@ namespace dxvk {
+           return { buffer.m_quadData, buffer.m_quadKnownBegin, buffer.m_quadKnownEnd, 0 };
+         };
+ 
+-        D3D11QuadPlaneDraw source;
++        auto source = makeDraw();
+         source.vertices = snapshot(*vb.buffer.ptr());
+         if (indexed)
+           source.indices = snapshot(*ib.buffer.ptr());
+-        source.count = draw.indexCount;
+-        source.strip = strip;
+-        source.patchPoints = trianglePatch ? 3u : 0u;
+-        source.first = draw.firstIndex;
+-        source.baseVertex = draw.vertexOffset;
+-        source.vertexOffset = vb.offset;
+-        source.stride = quad.stride;
+-        source.indexOffset = indexed ? ib.offset : 0;
+-        source.indexSize = indexSize;
+         bool smallPatchDraw = trianglePatch && source.elementCount() <= D3D11QuadPlaneDraw::UnityQuadElements;
+         DistanceWorker::PlanarKey key = { { vb.buffer->GetCookie(), vb.buffer->m_quadRevision.load(std::memory_order_relaxed),
+           indexed ? ib.buffer->GetCookie() : 0, indexed ? ib.buffer->m_quadRevision.load(std::memory_order_relaxed) : 0,
+@@ -2012,9 +2162,9 @@ namespace dxvk {
+         bool allStreamsKnown = packStreams ? std::all_of(job.streams.begin(), job.streams.end(), [] (const auto& stream) {
+           return bool(stream.bytes);
+         }) : bool(job.draw.vertices.bytes);
+-        if (allStreamsKnown && (!indexed || job.draw.indices.bytes)) {
+-          mesh = m_distance->get(device.GetDXVKDevice(), quad, view, evaluated, std::move(key), std::move(job));
+-        } else if (sixPositions || smallPatchDraw) {
++        bool readable = allStreamsKnown && (!indexed || job.draw.indices.bytes);
++        bool captured = false;
++        if (!readable && (sixPositions || smallPatchDraw)) {
+           if (!key.fields.count) {
+             for (const auto& attribute : quad.attributes) {
+               if (attribute.components)
+@@ -2031,14 +2181,49 @@ namespace dxvk {
+           streamData.reserve(key.streams.size());
+           for (const auto& stream : key.streams)
+             streamData.push_back(readableBuffer(*ia.vertexBuffers[stream.slot].buffer.ptr()));
+-          bool readable = false;
+-          mesh = m_distance->getCaptured(device.GetDXVKDevice(), quad, view, evaluated, readable,
+-            std::move(key), std::move(job), vertices, indices, streamData);
+-          if (!readable)
+-            return unsupported(&Counters::dataUnknown, "source vertex or index data unavailable");
+-        } else {
+-          return unsupported(&Counters::dataUnknown, "source vertex or index data unavailable");
++
++          mesh = m_distance->getCaptured(device.GetDXVKDevice(), quad, view, evaluated, captured,
++            key, job, vertices, indices, streamData);
++          readable = captured;
++        }
++
++        if (!readable && approved && job.draw.elementCount() <= MaxReadbackElements) {
++          bool pending = false;
++          if (indexed && !job.draw.indices.range(indexBegin, indexEnd(job.draw) - indexBegin)) {
++            job.draw.indices = readbackBuffer(device.GetDXVKDevice(), *ib.buffer.ptr(),
++              indexBegin, indexEnd(job.draw), readbacks, pending);
++          }
++
++          if (auto range = vertexRange(job.draw, snapshotData(job.draw.indices))) {
++            if (packStreams) {
++              for (size_t i = 0; i < key.streams.size(); i++) {
++                const auto& stream = key.streams[i];
++                auto begin = uint64_t(stream.offset) + uint64_t(range->first) * stream.sourceStride;
++                auto length = (uint64_t(range->second) - range->first + 1u) * stream.sourceStride;
++                if (!job.streams[i].range(begin, length))
++                  job.streams[i] = stageVertices(*ia.vertexBuffers[stream.slot].buffer.ptr(),
++                    stream.offset, stream.sourceStride, *range, pending);
++              }
++              readable = std::all_of(job.streams.begin(), job.streams.end(), [] (const auto& stream) {
++                return bool(stream.bytes);
++              });
++            } else {
++              auto begin = uint64_t(vb.offset) + uint64_t(range->first) * vb.stride;
++              auto length = (uint64_t(range->second) - range->first + 1u) * vb.stride;
++              if (!job.draw.vertices.range(begin, length))
++                job.draw.vertices = stageVertices(*vb.buffer.ptr(), vb.offset, vb.stride, *range, pending);
++              readable = bool(job.draw.vertices.bytes);
++            }
++            key.readbackEpoch = m_bufferEpoch.load(std::memory_order_relaxed);
++          }
++
++          if (pending)
++            return { };
+         }
++        if (!readable)
++          return unsupported(&Counters::dataUnknown, "source vertex or index data unavailable");
++        if (!captured)
++          mesh = m_distance->get(device.GetDXVKDevice(), quad, view, evaluated, std::move(key), std::move(job));
+       } else {
+         mesh = m_distance->get(device.GetDXVKDevice(), quad, view, evaluated);
+       }
+diff --git a/src/d3d11/d3d11_quad_subdivision.h b/src/d3d11/d3d11_quad_subdivision.h
+index 71d0a138..41e06742 100644
+--- a/src/d3d11/d3d11_quad_subdivision.h
++++ b/src/d3d11/d3d11_quad_subdivision.h
+@@ -11,6 +11,7 @@
+ 
+ #include "../dxvk/dxvk_buffer.h"
+ #include "../util/sha1/sha1_util.h"
++#include "../util/sync/sync_signal.h"
+ #include "d3d11_quad_profiles.h"
+ #include "d3d11_quad_plane_probe.h"
+ 
+@@ -57,6 +58,14 @@ namespace dxvk {
+       bool hidden = false;
+     };
+ 
++    struct ReadbackCopy {
++      Rc<DxvkBuffer> source;
++      Rc<DxvkBuffer> staging;
++      Rc<sync::Fence> ready;
++      uint32_t offset;
++      uint32_t size;
++    };
++
+     D3D11QuadSubdivision(const D3D11Options& options, uint64_t activationId);
+     ~D3D11QuadSubdivision();
+ 
+@@ -93,7 +102,8 @@ namespace dxvk {
+     }
+ 
+     DrawResult prepareDraw(D3D11Device& device, const D3D11ContextState& state,
+-                           const VkDrawIndexedIndirectCommand& draw, bool statisticsActive, bool indexed = true);
++                           const VkDrawIndexedIndirectCommand& draw, bool statisticsActive, bool indexed,
++                           std::vector<ReadbackCopy>& readbacks);
+ 
+   private:
+ 
+@@ -110,6 +120,23 @@ namespace dxvk {
+       }
+     };
+ 
++    struct Readback {
++      uint64_t cookie;
++      uint64_t revision;
++      uint64_t epoch;
++      uint32_t offset;
++      uint32_t size;
++      Rc<DxvkBuffer> staging;
++      Rc<sync::Fence> ready;
++    };
++
++    std::vector<std::shared_ptr<Readback>> m_readbacks;
++    bool m_reportedReadback = false;
++
++    D3D11QuadPlaneDraw::Snapshot readbackBuffer(const Rc<DxvkDevice>& device,
++      const D3D11Buffer& buffer, uint64_t begin, uint64_t end,
++      std::vector<ReadbackCopy>& copies, bool& pending);
++
+     struct Attribute {
+       uint32_t offset = 0;
+       uint32_t components = 0;
+diff --git a/tests/quad_readback_range.cpp b/tests/quad_readback_range.cpp
+new file mode 100644
+index 00000000..b457393b
+--- /dev/null
++++ b/tests/quad_readback_range.cpp
+@@ -0,0 +1,36 @@
++// Native test: c++ -std=c++17 -O2 tests/quad_readback_range.cpp -o quad-readback-range
++#include <cassert>
++
++#include "../src/d3d11/d3d11_quad_plane_probe.h"
++
++int main() {
++  using namespace dxvk;
++
++  D3D11QuadPlaneDraw draw;
++  draw.count = 6;
++  draw.first = 40;
++  auto range = quadPlaneVertexRange(draw, nullptr);
++  assert(range && range->first == 40 && range->second == 45);
++
++  const uint16_t indices[] = { 100, 102, 103, 100, 103, 101 };
++  const auto* bytes = reinterpret_cast<const uint8_t*>(indices);
++  draw.indexSize = sizeof(indices[0]);
++  draw.baseVertex = -100;
++  range = quadPlaneVertexRange(draw, bytes);
++  assert(range && range->first == 0 && range->second == 3);
++  assert(!quadPlaneVertexRange(draw, nullptr));
++
++  draw.baseVertex = -101;
++  assert(!quadPlaneVertexRange(draw, bytes));
++
++  const uint32_t strip[] = { 1000, 1001, 1002, UINT32_MAX, 1020, 1021, 1022 };
++  draw.count = sizeof(strip) / sizeof(strip[0]);
++  draw.indexSize = sizeof(strip[0]);
++  draw.baseVertex = -1000;
++  draw.strip = true;
++  range = quadPlaneVertexRange(draw, reinterpret_cast<const uint8_t*>(strip));
++  assert(range && range->first == 0 && range->second == 22);
++
++  draw.count = 0;
++  assert(!quadPlaneVertexRange(draw, reinterpret_cast<const uint8_t*>(strip)));
++}
 -- 
 2.56.1
 
