@@ -1,7 +1,7 @@
 From 69c9b5fb1a4b257824f964989a121e7a11aa3cbc Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:16:52 +0900
-Subject: [PATCH] [d3d11] Control quad subdivision through manager IPC
+Subject: [PATCH 1/2] [d3d11] Control quad subdivision through manager IPC
 
 ---
  QUAD_SUBDIVISION.md                  |   8 ++
@@ -550,6 +550,224 @@ index f13567cc..55caad91 100644
      bool enabled() const {
        return m_analysis || m_distance;
      }
+-- 
+2.56.1
+
+
+From dfb250c44ece262a78a40d32c2fb8b0ad7b31d12 Mon Sep 17 00:00:00 2001
+From: OpenAI Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 03:18:43 +0900
+Subject: [PATCH 2/2] [d3d11] Discard stale quad snapshots after IPC disable
+
+---
+ src/d3d11/d3d11_buffer.cpp           |  3 +--
+ src/d3d11/d3d11_buffer.h             |  1 +
+ src/d3d11/d3d11_context_ext.cpp      |  8 ++------
+ src/d3d11/d3d11_device.cpp           | 15 ++++++++-------
+ src/d3d11/d3d11_quad_subdivision.cpp | 16 +++++++++++++---
+ src/d3d11/d3d11_quad_subdivision.h   | 11 ++++++-----
+ 6 files changed, 31 insertions(+), 23 deletions(-)
+
+diff --git a/src/d3d11/d3d11_buffer.cpp b/src/d3d11/d3d11_buffer.cpp
+index 5f9abf20..803e0a11 100644
+--- a/src/d3d11/d3d11_buffer.cpp
++++ b/src/d3d11/d3d11_buffer.cpp
+@@ -464,8 +464,7 @@ namespace dxvk {
+       if (m_buffer->Desc()->CPUAccessFlags)
+         return E_INVALIDARG;
+ 
+-      if (static_cast<D3D11Device*>(device.ptr())->GetQuadSubdivision())
+-        m_buffer->ExposeQuadData();
++      m_buffer->ExposeQuadData();
+ 
+       static_cast<D3D11Device*>(device.ptr())->LockBuffer(buffer);
+       m_locked.store(true);
+diff --git a/src/d3d11/d3d11_buffer.h b/src/d3d11/d3d11_buffer.h
+index 60394024..879de5dd 100644
+--- a/src/d3d11/d3d11_buffer.h
++++ b/src/d3d11/d3d11_buffer.h
+@@ -241,6 +241,7 @@ namespace dxvk {
+ 
+     std::shared_ptr<uint8_t[]>     m_quadData;
+     uint64_t                      m_quadDataEpoch = 0;
++    uint64_t                      m_quadActivationId = 0;
+     std::atomic<uint64_t>         m_quadRevision = { 0u };
+     std::atomic<uint64_t>         m_quadPendingMapEpoch = { 0u };
+     uint64_t                      m_quadMappedEpoch = 0;
+diff --git a/src/d3d11/d3d11_context_ext.cpp b/src/d3d11/d3d11_context_ext.cpp
+index b638b1f9..7653794e 100644
+--- a/src/d3d11/d3d11_context_ext.cpp
++++ b/src/d3d11/d3d11_context_ext.cpp
+@@ -183,15 +183,11 @@ namespace dxvk {
+     for (uint32_t i = 0; i < NumReadResources; i++)
+       launchInfo.insertResource(static_cast<ID3D11Resource*>(pReadResources[i]), DxvkAccess::Read);
+ 
+-    auto* parent = static_cast<D3D11Device*>(m_ctx->GetParentInterface());
+-
+     for (uint32_t i = 0; i < NumWriteResources; i++) {
+       auto resource = static_cast<ID3D11Resource*>(pWriteResources[i]);
+ 
+-      if (parent->GetQuadSubdivision()) {
+-        if (auto buffer = GetCommonBuffer(resource))
+-          buffer->ExposeQuadData();
+-      }
++      if (auto buffer = GetCommonBuffer(resource))
++        buffer->ExposeQuadData();
+ 
+       launchInfo.insertResource(resource, DxvkAccess::Write);
+     }
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index a4039af2..e8d9b3a9 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -65,6 +65,10 @@ namespace dxvk {
+     if (m_d3d11Options.reproducibleCommandStream)
+       m_dxvkDevice->setSubmissionTimeout(-1ull);
+ 
++    m_initializer = new D3D11Initializer(this);
++    m_context     = new D3D11ImmediateContext(this, m_dxvkDevice);
++    m_d3d10Device = new D3D10Device(this, m_context.ptr());
++
+     if (!Is11on12) {
+       auto control = ReadQuadControl();
+       ApplyQuadControl(control, !control.empty());
+@@ -76,10 +80,6 @@ namespace dxvk {
+         Logger::warn(str::format("D3D11 quad IPC: ", error.what()));
+       }
+     }
+-
+-    m_initializer = new D3D11Initializer(this);
+-    m_context     = new D3D11ImmediateContext(this, m_dxvkDevice);
+-    m_d3d10Device = new D3D10Device(this, m_context.ptr());
+   }
+   
+   
+@@ -139,7 +139,8 @@ namespace dxvk {
+     if (options.quadSubdivision || options.quadSubdivisionCellSize
+      || options.quadSubdivisionDistance || options.quadSubdivisionAnalyze
+      || !options.quadSubdivisionAnalysisPath.empty()) {
+-      next = std::make_shared<D3D11QuadSubdivision>(options);
++      auto current = GetQuadSubdivision();
++      next = std::make_shared<D3D11QuadSubdivision>(options, current ? current->activationId() : 0);
+       if (!next->enabled())
+         next.reset();
+     }
+@@ -164,6 +165,7 @@ namespace dxvk {
+     }
+ 
+     D3D11Options options(Config{});
++    options.quadSubdivisionAnalysisPath.clear();
+     std::istringstream stream(control);
+     std::string protocol, session, extra;
+     unsigned enabled = 0, analyze = 0, distance = 0;
+@@ -3288,8 +3290,7 @@ namespace dxvk {
+       auto buffer = GetCommonBuffer(pResource);
+       Rc<DxvkBuffer> dxvkBuffer = buffer->GetBuffer();
+ 
+-      if (m_device->GetQuadSubdivision())
+-        buffer->ExposeQuadData();
++      buffer->ExposeQuadData();
+ 
+       LockBuffer(dxvkBuffer);
+ 
+diff --git a/src/d3d11/d3d11_quad_subdivision.cpp b/src/d3d11/d3d11_quad_subdivision.cpp
+index f8eb31ce..7cd83842 100644
+--- a/src/d3d11/d3d11_quad_subdivision.cpp
++++ b/src/d3d11/d3d11_quad_subdivision.cpp
+@@ -31,6 +31,7 @@ namespace dxvk {
+     constexpr size_t MaxCaptureBufferBytes = 16u << 10;
+     constexpr uint32_t MaxCaptureSamples = 16;
+     std::atomic<uint32_t> g_captureDevice = { 0u };
++    std::atomic<uint64_t> g_bufferEpoch = { 1u };
+ 
+     constexpr std::array<uint32_t, 4> AttributeComponents = { 3, 2, 3, 4 };
+     constexpr std::array<uint32_t, 4> AttributeStarts = { 0, 3, 5, 8 };
+@@ -542,7 +543,7 @@ namespace dxvk {
+   };
+ 
+ 
+-  D3D11QuadSubdivision::D3D11QuadSubdivision(const D3D11Options& options)
++  D3D11QuadSubdivision::D3D11QuadSubdivision(const D3D11Options& options, uint64_t activationId)
+   : m_subdivisions(options.quadSubdivision),
+     m_cellSize(options.quadSubdivisionCellSize),
+     m_maxSubdivisions(options.quadSubdivisionMaxSubdivisions),
+@@ -550,7 +551,9 @@ namespace dxvk {
+     m_diagnostics(options.quadSubdivisionAnalyzeFull && options.quadSubdivisionDiagnostics),
+     m_liveDirectories(!options.quadSubdivisionAnalysisPath.empty()),
+     m_analyze(options.quadSubdivisionAnalyze),
+-    m_analyzeFull(options.quadSubdivisionAnalyzeFull) {
++    m_analyzeFull(options.quadSubdivisionAnalyzeFull),
++    m_activationId(activationId ? activationId : g_bufferEpoch.fetch_add(1, std::memory_order_relaxed)),
++    m_bufferEpoch(g_bufferEpoch.fetch_add(1, std::memory_order_relaxed)) {
+     std::string_view hidden = m_analyze ? std::string_view(options.quadSubdivisionHide) : std::string_view();
+     m_hideAll = hidden == "all";
+ 
+@@ -651,6 +654,11 @@ namespace dxvk {
+   }
+ 
+ 
++  void D3D11QuadSubdivision::invalidateTrackedBuffers() {
++    m_bufferEpoch.store(g_bufferEpoch.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
++  }
++
++
+   void D3D11QuadSubdivision::updateBuffer(
+           D3D11Buffer& buffer, size_t offset, size_t size, const void* data, bool discard) {
+     const auto& desc = *buffer.Desc();
+@@ -706,6 +714,7 @@ namespace dxvk {
+     }
+ 
+     buffer.m_quadDataEpoch = epoch;
++    buffer.m_quadActivationId = m_activationId;
+     buffer.m_quadKnownBegin = begin;
+     buffer.m_quadKnownEnd = end;
+   }
+@@ -749,7 +758,8 @@ namespace dxvk {
+ 
+   D3D11QuadSubdivision::BufferData D3D11QuadSubdivision::bufferData(
+           const D3D11Buffer& buffer, uint64_t offset, size_t size) const {
+-    if (offset < buffer.m_quadKnownBegin || offset >= buffer.m_quadKnownEnd
++    if (buffer.m_quadActivationId != m_activationId
++     || offset < buffer.m_quadKnownBegin || offset >= buffer.m_quadKnownEnd
+      || size > buffer.m_quadKnownEnd - offset || buffer.m_quadDataExternal.load(std::memory_order_relaxed))
+       return { };
+ 
+diff --git a/src/d3d11/d3d11_quad_subdivision.h b/src/d3d11/d3d11_quad_subdivision.h
+index 55caad91..71d0a138 100644
+--- a/src/d3d11/d3d11_quad_subdivision.h
++++ b/src/d3d11/d3d11_quad_subdivision.h
+@@ -57,7 +57,7 @@ namespace dxvk {
+       bool hidden = false;
+     };
+ 
+-    D3D11QuadSubdivision(const D3D11Options& options);
++    D3D11QuadSubdivision(const D3D11Options& options, uint64_t activationId);
+     ~D3D11QuadSubdivision();
+ 
+     bool hasLiveProfiles() const { return m_liveDirectories; }
+@@ -69,9 +69,9 @@ namespace dxvk {
+     void updateBuffer(D3D11Buffer& buffer, size_t offset, size_t size,
+                       const void* data, bool discard);
+ 
+-    void invalidateTrackedBuffers() {
+-      m_bufferEpoch.fetch_add(1, std::memory_order_relaxed);
+-    }
++    uint64_t activationId() const { return m_activationId; }
++
++    void invalidateTrackedBuffers();
+ 
+     bool observesMappedBuffers() const {
+       return m_diagnostics || m_liveDirectories || analyzesPlanes();
+@@ -198,7 +198,8 @@ namespace dxvk {
+ 
+     std::vector<ReportedQuad> m_reportedPairs;
+     std::shared_ptr<std::atomic<size_t>> m_snapshotBytes = std::make_shared<std::atomic<size_t>>(0u);
+-    std::atomic<uint64_t> m_bufferEpoch = { 1u };
++    uint64_t m_activationId;
++    std::atomic<uint64_t> m_bufferEpoch;
+     std::vector<CachedMesh> m_meshes;
+     size_t m_meshBytes = 0;
+     Counters m_counts;
 -- 
 2.56.1
 
