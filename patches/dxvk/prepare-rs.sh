@@ -68,6 +68,9 @@ for branch in "${branches[@]}"; do
             git -C "$checkout" am --abort
             exit 1
         fi
+    elif ! git -C "$checkout" -c commit.gpgSign=false am --3way "$patches/rs-qs-settings-ipc.patch"; then
+        git -C "$checkout" am --abort
+        exit 1
     fi
 done
 
