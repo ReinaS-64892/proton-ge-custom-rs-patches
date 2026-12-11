@@ -52,6 +52,6 @@ for branch in "${branches[@]}"; do
 done
 
 git -C "$checkout" submodule sync --recursive
-git -C "$checkout" submodule update --init --recursive
+git -C "$checkout" -c fetch.recurseSubmodules=false submodule update --init --recursive
 bash "$patches/prepare-ge.sh" "$checkout"
 printf 'DXVK %s prepared at %s\n' "$variant" "$(git -C "$checkout" rev-parse HEAD)"
