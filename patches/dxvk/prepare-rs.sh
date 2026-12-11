@@ -30,12 +30,32 @@ export GIT_AUTHOR_DATE=$(git -C "$root" show -s --format=%cI HEAD)
 export GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
 
 for branch in "${branches[@]}"; do
-    pin=$(awk -v branch="$branch" '$1 == branch {print $2}' "$patches/rs-refs")
+    read -r pin old_pin old_base expected_tree < <(
+        awk -v branch="$branch" '$1 == branch {print $2, $3, $4, $5}' "$patches/rs-refs"
+    )
     [[ $pin =~ ^[0-9a-f]{40}$ ]] || { printf 'Invalid pin for %s\n' "$branch" >&2; exit 1; }
     git -C "$checkout" fetch --no-tags --no-recurse-submodules "$source_repo" "refs/heads/$branch"
     if ! git -C "$checkout" merge-base --is-ancestor "$pin" FETCH_HEAD; then
-        printf 'DXVK pin %s is missing from %s\n' "$pin" "$branch" >&2
-        exit 1
+        # Recreate the rebased feature while the source remote still has the previous history.
+        if [[ ! $old_pin =~ ^[0-9a-f]{40}$ || ! $old_base =~ ^[0-9a-f]{40}$ ||
+              ! $expected_tree =~ ^[0-9a-f]{40}$ ]] ||
+           ! git -C "$checkout" merge-base --is-ancestor "$old_pin" FETCH_HEAD ||
+           ! git -C "$checkout" merge-base --is-ancestor "$old_base" "$old_pin"; then
+            printf 'DXVK pin %s is missing from %s\n' "$pin" "$branch" >&2
+            exit 1
+        fi
+        previous=$(git -C "$checkout" rev-parse HEAD)
+        if ! git -C "$checkout" -c commit.gpgSign=false -c rerere.enabled=false \
+                rebase --onto "$base" "$old_base" "$old_pin"; then
+            git -C "$checkout" rebase --abort
+            exit 1
+        fi
+        pin=$(git -C "$checkout" rev-parse HEAD)
+        git -C "$checkout" checkout --detach "$previous"
+        if [[ $(git -C "$checkout" rev-parse "$pin^{tree}") != "$expected_tree" ]]; then
+            printf 'Rebased DXVK tree does not match the pin for %s\n' "$branch" >&2
+            exit 1
+        fi
     fi
     if ! git -C "$checkout" -c commit.gpgSign=false merge --no-ff --no-edit "$pin"; then
         git -C "$checkout" merge --abort

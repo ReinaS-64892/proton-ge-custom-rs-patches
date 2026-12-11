@@ -1,3 +1,4 @@
 # Each commit is reachable from the named branch of ReinaS-64892/dxvk.
+# Optional migration fields: previous pin, previous base, expected rebased tree.
 dfr 54010d54d3a41e0b23bdf08ba6e6dfd7a3683844
-quad-subdivision 66bfc4b7eca5438f438f0ec86e92cf83d48c7dbf
+quad-subdivision 864cd0c8fdf1d33e2071738b04ab4906573a9ced 66bfc4b7eca5438f438f0ec86e92cf83d48c7dbf 19ed75f1c86109b3a4b9dddf1937d12fc32230e3 c2038f04b36f9979f4e27bd0f537baa4967bd1db
