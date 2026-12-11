@@ -1,7 +1,7 @@
 From 69c9b5fb1a4b257824f964989a121e7a11aa3cbc Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:16:52 +0900
-Subject: [PATCH 1/2] [d3d11] Control quad subdivision through manager IPC
+Subject: [PATCH 1/3] [d3d11] Control quad subdivision through manager IPC
 
 ---
  QUAD_SUBDIVISION.md                  |   8 ++
@@ -557,7 +557,7 @@ index f13567cc..55caad91 100644
 From dfb250c44ece262a78a40d32c2fb8b0ad7b31d12 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:18:43 +0900
-Subject: [PATCH 2/2] [d3d11] Discard stale quad snapshots after IPC disable
+Subject: [PATCH 2/3] [d3d11] Discard stale quad snapshots after IPC disable
 
 ---
  src/d3d11/d3d11_buffer.cpp           |  3 +--
@@ -768,6 +768,244 @@ index 55caad91..71d0a138 100644
      std::vector<CachedMesh> m_meshes;
      size_t m_meshBytes = 0;
      Counters m_counts;
+-- 
+2.56.1
+
+
+From 25a4273763b522ec81417794e6985abc871455e6 Mon Sep 17 00:00:00 2001
+From: OpenAI Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 03:50:57 +0900
+Subject: [PATCH 3/3] [d3d11] Recover quad input layouts created before IPC
+ enable
+
+---
+ src/d3d11/d3d11_device.cpp           | 45 +++---------------------
+ src/d3d11/d3d11_input_layout.cpp     | 52 ++++++++++++++++++++++++++++
+ src/d3d11/d3d11_input_layout.h       | 15 ++++++--
+ src/d3d11/d3d11_quad_subdivision.cpp | 25 ++++++++++---
+ 4 files changed, 89 insertions(+), 48 deletions(-)
+
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index e8d9b3a9..d731997d 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1,5 +1,4 @@
+ #include <algorithm>
+-#include <cctype>
+ #include <string_view>
+ #include <cstring>
+ #include <filesystem>
+@@ -917,49 +916,15 @@ namespace dxvk {
+       if (!ppInputLayout)
+         return S_FALSE;
+ 
+-      auto layout = new D3D11InputLayout(this,
++      auto layout = std::make_unique<D3D11InputLayout>(this,
+         attrCount, attrList.data(), bindCount, bindList.data());
+ 
+-      if (auto subdivision = GetQuadSubdivision()) {
+-        layout->quadSignature = Sha1Hash::compute(isgnChunk.getData(0), isgnChunk.getSize());
+-        layout->quadAttributeDescriptions.reserve(attrCount);
+-
+-        uint32_t attribute = 0;
+-
+-        for (uint32_t i : bit::BitMask(attrMask)) {
+-          const auto& element = pInputElementDescs[i];
+-          std::string_view semantic = element.SemanticName;
+-          auto matches = [&] (std::string_view name) {
+-            return std::equal(semantic.begin(), semantic.end(), name.begin(), name.end(), [] (char a, char b) {
+-              return std::toupper(static_cast<unsigned char>(a)) == b;
+-            });
+-          };
+-
+-          auto type = D3D11QuadAttribute::Unsupported;
+-
+-          if (!element.SemanticIndex) {
+-            if (matches("POSITION")) {
+-              if (element.Format == DXGI_FORMAT_R32G32B32_FLOAT
+-               || element.Format == DXGI_FORMAT_R32G32B32A32_FLOAT)
+-                layout->quadPositionAttribute = attribute;
+-
+-              if (element.Format == DXGI_FORMAT_R32G32B32_FLOAT)
+-                type = D3D11QuadAttribute::Position;
+-            } else if (matches("TEXCOORD") && element.Format == DXGI_FORMAT_R32G32_FLOAT)
+-              type = D3D11QuadAttribute::Texcoord;
+-            else if (matches("NORMAL") && element.Format == DXGI_FORMAT_R32G32B32_FLOAT)
+-              type = D3D11QuadAttribute::Normal;
+-            else if (matches("TANGENT") && element.Format == DXGI_FORMAT_R32G32B32A32_FLOAT)
+-              type = D3D11QuadAttribute::Tangent;
+-          }
+-
+-          layout->quadAttributes[attribute++] = type;
+-          layout->quadAttributeDescriptions.push_back({ std::string(semantic), element.SemanticIndex, element.Format });
+-        }
+-      }
++      layout->StoreInputSignature(isgnChunk.getData(0), isgnChunk.getSize(), pInputElementDescs, attrMask);
+ 
+-      *ppInputLayout = ref(layout);
++      *ppInputLayout = ref(layout.release());
+       return S_OK;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+diff --git a/src/d3d11/d3d11_input_layout.cpp b/src/d3d11/d3d11_input_layout.cpp
+index bec658df..198e434a 100644
+--- a/src/d3d11/d3d11_input_layout.cpp
++++ b/src/d3d11/d3d11_input_layout.cpp
+@@ -1,3 +1,6 @@
++#include <algorithm>
++#include <cctype>
++
+ #include "d3d11_device.h"
+ #include "d3d11_input_layout.h"
+ 
+@@ -60,6 +63,55 @@ namespace dxvk {
+   }
+   
+   
++  void D3D11InputLayout::StoreInputSignature(const void* signature, size_t size,
++          const D3D11_INPUT_ELEMENT_DESC* elements, uint32_t activeAttributes) {
++    const auto* bytes = static_cast<const uint8_t*>(signature);
++    if (size)
++      m_inputSignature.assign(bytes, bytes + size);
++
++    quadAttributeDescriptions.reserve(m_attributeCount);
++    for (uint32_t i : bit::BitMask(activeAttributes)) {
++      const auto& element = elements[i];
++      quadAttributeDescriptions.push_back({ element.SemanticName, element.SemanticIndex, element.Format });
++    }
++  }
++
++
++  void D3D11InputLayout::PrepareQuadMetadata() const {
++    // D3D11 can keep using an input layout that was created while QS was disabled.
++    // Preserve its original signature and classify it only when a QS draw needs it.
++    std::call_once(m_quadMetadataReady, [this] {
++      if (!m_inputSignature.empty()) {
++        quadSignature = Sha1Hash::compute(m_inputSignature.data(), m_inputSignature.size());
++        std::vector<uint8_t>().swap(m_inputSignature);
++      }
++
++      for (uint32_t i = 0; i < quadAttributeDescriptions.size(); i++) {
++        const auto& element = quadAttributeDescriptions[i];
++        if (element.semanticIndex)
++          continue;
++        auto matches = [&] (std::string_view name) {
++          return std::equal(element.semantic.begin(), element.semantic.end(), name.begin(), name.end(), [] (char a, char b) {
++            return std::toupper(static_cast<unsigned char>(a)) == b;
++          });
++        };
++
++        if (matches("POSITION")) {
++          if (element.format == DXGI_FORMAT_R32G32B32_FLOAT || element.format == DXGI_FORMAT_R32G32B32A32_FLOAT)
++            quadPositionAttribute = i;
++          if (element.format == DXGI_FORMAT_R32G32B32_FLOAT)
++            quadAttributes[i] = D3D11QuadAttribute::Position;
++        } else if (matches("TEXCOORD") && element.format == DXGI_FORMAT_R32G32_FLOAT)
++          quadAttributes[i] = D3D11QuadAttribute::Texcoord;
++        else if (matches("NORMAL") && element.format == DXGI_FORMAT_R32G32B32_FLOAT)
++          quadAttributes[i] = D3D11QuadAttribute::Normal;
++        else if (matches("TANGENT") && element.format == DXGI_FORMAT_R32G32B32A32_FLOAT)
++          quadAttributes[i] = D3D11QuadAttribute::Tangent;
++      }
++    });
++  }
++
++
+   bool D3D11InputLayout::Compare(const D3D11InputLayout* pOther) const {
+     if (m_attributeCount != pOther->m_attributeCount || m_bindingCount != pOther->m_bindingCount)
+       return false;
+diff --git a/src/d3d11/d3d11_input_layout.h b/src/d3d11/d3d11_input_layout.h
+index c891a9b7..7919368c 100644
+--- a/src/d3d11/d3d11_input_layout.h
++++ b/src/d3d11/d3d11_input_layout.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <mutex>
+ #include <string>
+ #include <vector>
+ 
+@@ -41,9 +42,14 @@ namespace dxvk {
+       return m_inputs[Index];
+     }
+ 
+-    uint32_t quadPositionAttribute = MaxNumVertexAttributes;
+-    Sha1Hash quadSignature = Sha1Digest();
+-    std::array<D3D11QuadAttribute, MaxNumVertexAttributes> quadAttributes = { };
++    void StoreInputSignature(const void* signature, size_t size,
++      const D3D11_INPUT_ELEMENT_DESC* elements, uint32_t activeAttributes);
++
++    void PrepareQuadMetadata() const;
++
++    mutable uint32_t quadPositionAttribute = MaxNumVertexAttributes;
++    mutable Sha1Hash quadSignature = Sha1Digest();
++    mutable std::array<D3D11QuadAttribute, MaxNumVertexAttributes> quadAttributes = { };
+     struct QuadAttributeDescription {
+       std::string semantic;
+       uint32_t semanticIndex;
+@@ -60,6 +66,9 @@ namespace dxvk {
+     
+   private:
+ 
++    mutable std::once_flag m_quadMetadataReady;
++    mutable std::vector<uint8_t> m_inputSignature;
++
+     uint32_t m_attributeCount = 0;
+     uint32_t m_bindingCount = 0;
+ 
+diff --git a/src/d3d11/d3d11_quad_subdivision.cpp b/src/d3d11/d3d11_quad_subdivision.cpp
+index 7cd83842..22466763 100644
+--- a/src/d3d11/d3d11_quad_subdivision.cpp
++++ b/src/d3d11/d3d11_quad_subdivision.cpp
+@@ -1149,7 +1149,11 @@ namespace dxvk {
+     const auto* layout = state.ia.inputLayout.ptr();
+     const auto& ib = state.ia.indexBuffer;
+ 
+-    if (!layout || layout->quadPositionAttribute >= layout->GetAttributeCount() || !ib.buffer
++    if (!layout)
++      return false;
++
++    layout->PrepareQuadMetadata();
++    if (layout->quadPositionAttribute >= layout->GetAttributeCount() || !ib.buffer
+      || layout->quadSignature != state.vs->quadSignature
+      || (ib.format != DXGI_FORMAT_R16_UINT && ib.format != DXGI_FORMAT_R32_UINT))
+       return false;
+@@ -1434,7 +1438,11 @@ namespace dxvk {
+       return false;
+ 
+     const auto* layout = ia.inputLayout.ptr();
+-    if (!layout || layout->quadPositionAttribute >= layout->GetAttributeCount())
++    if (!layout)
++      return false;
++
++    layout->PrepareQuadMetadata();
++    if (layout->quadPositionAttribute >= layout->GetAttributeCount())
+       return false;
+ 
+     bool unitQuad = primitive && draw.indexCount == D3D11QuadPlaneDraw::UnityQuadElements;
+@@ -1710,9 +1718,16 @@ namespace dxvk {
+     auto* layout = ia.inputLayout.ptr();
+     const auto& ib = ia.indexBuffer;
+ 
+-    if (!layout || layout->quadSignature != state.vs->quadSignature
+-     || (indexed && (!ib.buffer || (ib.format != DXGI_FORMAT_R16_UINT && ib.format != DXGI_FORMAT_R32_UINT))))
+-      return unsupported(&Counters::layoutUnsupported, "incompatible input layout or index buffer");
++    if (!layout)
++      return unsupported(&Counters::layoutUnsupported, "no input layout bound");
++
++    layout->PrepareQuadMetadata();
++    if (layout->quadSignature != state.vs->quadSignature)
++      return unsupported(&Counters::layoutUnsupported, "input layout signature differs from vertex shader");
++    if (indexed && !ib.buffer)
++      return unsupported(&Counters::layoutUnsupported, "no index buffer bound");
++    if (indexed && ib.format != DXGI_FORMAT_R16_UINT && ib.format != DXGI_FORMAT_R32_UINT)
++      return unsupported(&Counters::layoutUnsupported, "unsupported index buffer format");
+ 
+     const uint32_t attributeCount = layout->GetAttributeCount();
+     uint32_t position = layout->quadPositionAttribute;
 -- 
 2.56.1
 
