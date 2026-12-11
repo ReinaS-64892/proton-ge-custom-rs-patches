@@ -18,30 +18,9 @@ apply_all_in_dir() {
     # Wine-Mono is reset from its pinned release archive rather than a Git submodule.
     bash ./patches/wine-mono/prepare.sh || exit 1
 
-    pushd dxvk
-    git reset --hard HEAD
-    git clean -xdf
-    # Some patches touch the dxbc-spirv subproject, so reset it too.
-    git submodule foreach --recursive 'git reset --hard HEAD && git clean -xdf'
-    patch -Np1 < ../patches/dxvk/layered-overlay-dxvk.patch
-    # Keep child-rendering backpressure from repeatedly recreating launcher swapchains.
-    apply_patch "../patches/dxvk/dxvk-preserve-swapchain-on-acquire-backpressure.patch"
-    apply_patch "../patches/dxvk/dxgi-defer-initial-fullscreen-for-probe-swapchains.patch"
-    apply_patch "../patches/dxvk/dxgi-follow-d3d12-fullscreen-client-resizes.patch"
-    # FFXIV: keep emulated fullscreen when focus moves to another window (#639).
-    apply_patch "../patches/dxvk/dxgi-keep-fullscreen-on-focus-loss.patch"
-    # Black Desert also needs the matching Wine activation compatibility patch below.
-    apply_patch "../patches/dxvk/black-desert-keep-fullscreen-on-focus-loss.patch"
-    # Assassin's Creed DX10: preserve fullscreen presentation across Alt+Tab.
-    apply_patch "../patches/dxvk/assassins-creed-keep-fullscreen-on-focus-loss.patch"
-    # Swapchain colorspace instance-extension support is upstream in DXVK 3c40ca1b.
-    # Do not advertise HDR when Wine reports an SDR output, even with DXVK_HDR=1.
-    apply_patch "../patches/dxvk/dxgi-respect-output-hdr-state.patch"
-    # Query the active output by default instead of requiring an HDR opt-in.
-    apply_patch "../patches/dxvk/dxgi-auto-detect-hdr.patch"
-    # StarCraft II: avoid GPU hangs with D3D9 constant buffer streaming on Navi 10 (#790, #845).
-    apply_patch "../patches/dxvk/starcraft2-disable-constant-buffer-streaming-on-navi10.patch"
-    popd
+    if [[ ${RS_DXVK_PREPARED:-0} != 1 ]]; then
+        bash ./patches/dxvk/prepare-rs.sh || exit 1
+    fi
 
     pushd d7vk
     git reset --hard HEAD
