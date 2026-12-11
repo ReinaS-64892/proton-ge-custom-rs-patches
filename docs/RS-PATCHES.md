@@ -1,21 +1,23 @@
-# RS Patches builds and releases
+# RS Patches のビルドとリリース
 
-All three branches use the same upstream GE-Proton release and its DXVK submodule pin. The branch's `patches/dxvk/rs-variant` selects the build.
+3 系統は同じ GE-Proton リリースと DXVK サブモジュールのコミットを使います。各ブランチの `patches/dxvk/rs-variant` が組み込む機能を指定します。
 
-| Proton branch | DXVK features | Release tag example |
+| Proton ブランチ | DXVK の機能 | リリースタグの例 |
 | --- | --- | --- |
-| `dfr` | Dynamic foveated rendering and settings IPC | `GE-Proton11-17-DFR-1` |
+| `dfr` | 動的フォビエイテッドレンダリングと設定 IPC | `GE-Proton11-17-DFR-1` |
 | `quad-subdivision` | Quad subdivision | `GE-Proton11-17-QUAD-SUBDIVISION-1` |
-| `rs-patches` | Both features | `GE-Proton11-17-RS-PATCHES-1` |
+| `rs-patches` | 両方 | `GE-Proton11-17-RS-PATCHES-1` |
 
-`patches/dxvk/prepare-rs.sh` merges the selected, pinned DXVK sources into the GE-Proton DXVK submodule's detached build checkout. The combined variant applies DFR first, followed by quad subdivision, then the GE-Proton DXVK patches. The source branches in the DXVK repository remain independent. `rs-dfr-settings-ipc.patch` carries the DFR IPC commit until the selected upstream DFR pin includes it. Update both `rs-refs` and this patch together when that happens.
+`patches/dxvk/prepare-rs.sh` は、GE-Proton が指定する DXVK コミットを起点に、ビルド用の detached HEAD で選択した機能を取り込みます。全部入りでは DFR、quad subdivision、GE-Proton の DXVK パッチの順に適用します。DXVK リポジトリの機能ブランチはそれぞれ独立して保守します。
 
-## Build locally
+`rs-dfr-settings-ipc.patch` は、公開されている DFR のコミットに設定 IPC を加えるパッチです。設定 IPC を含む DFR のコミットを公開した後は、`rs-refs` の DFR ピンと IPC パッチの適用手順を同時に更新してください。
 
-From a disposable checkout of the desired Proton branch, initialize the submodules and run GE-Proton's prepare step. Then run the normal GE-Proton build.
+## ローカルビルド
+
+ビルド専用のチェックアウトで、対象の Proton ブランチから実行します。
 
 ```sh
-git submodule update --init --recursive
+git -c fetch.recurseSubmodules=false submodule update --init --recursive
 ./patches/protonprep-valve-staging.sh
 mkdir build
 cd build
@@ -23,10 +25,10 @@ cd build
 make -j"$(nproc)" redist
 ```
 
-To test just the DXVK integration, initialize only the DXVK submodule and run `bash patches/dxvk/prepare-rs.sh`. The resulting `dxvk/` tree can be built with its `package-release.sh`. Use a fresh DXVK checkout at the GE-Proton pin for each variant.
+DXVK の組み込みだけを検証する場合は、DXVK サブモジュールを初期化して `bash patches/dxvk/prepare-rs.sh` を実行し、`dxvk/package-release.sh` でビルドします。系統ごとに GE-Proton のピンを指す新しいチェックアウトを使ってください。
 
 ## GitHub Actions
 
-Pushing a variant branch builds it and uploads the x86-64 Proton `.tar.zst` and SHA-512 checksum as a development artifact. An annotated tag on a variant commit builds that commit and publishes the archive and checksum to its own GitHub Release. The tag must be `VERSION`, then the uppercase variant name, then a positive revision number. Existing archive and checksum pairs are preserved on reruns.
+対象ブランチへの push で、x86-64 用 Proton の `.tar.zst` と SHA-512 を開発成果物として生成します。注釈付きタグを push すると、そのコミットをビルドしてタグごとの GitHub Release に同じ 2 ファイルを添付します。タグは `VERSION`、大文字の系統名、1 以上の版番号をハイフンでつなぎます。再実行時は、既に公開済みのアーカイブとチェックサムを保持します。公開にはリリースジョブの `contents: write` が必要です。
 
-For a GE-Proton update, start from the same new upstream release on all three Proton branches. Check `patches/dxvk/rs-refs`, build all variants, and create new annotated tags for that release. The repository's GitHub Actions setting must permit the release job to write repository contents.
+GE-Proton を更新するときは、同じ上流リリースを 3 ブランチに取り込みます。`patches/dxvk/rs-refs` を確認し、3 系統すべてのビルドを検証してから新しい注釈付きタグを作ります。

@@ -55,7 +55,8 @@ jobs:
 
       - name: Patch
         run: |
-          git submodule update --init --filter=tree:0 --recursive
+          # Follow pinned checkouts without fetching submodules of historical commits.
+          git -c fetch.recurseSubmodules=false submodule update --init --filter=tree:0 --recursive
           # Fail immediately on an RS merge or GE DXVK patch error.
           bash ./patches/dxvk/prepare-rs.sh
           # Preserve upstream behavior for the remaining component patches.
