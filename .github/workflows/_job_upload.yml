@@ -14,13 +14,21 @@ jobs:
   upload:
     runs-on: ubuntu-24.04
     steps:
+      - name: Check out release tag
+        uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.version }}
+          persist-credentials: false
+
       - name: Download build
         uses: actions/download-artifact@v6
         with:
           name: ${{ inputs.name }}
+          path: release-assets
 
       - name: Verify and publish release assets
         shell: bash
+        working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
