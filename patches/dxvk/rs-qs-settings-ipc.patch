@@ -1,7 +1,7 @@
 From 69c9b5fb1a4b257824f964989a121e7a11aa3cbc Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:16:52 +0900
-Subject: [PATCH 1/7] [d3d11] Control quad subdivision through manager IPC
+Subject: [PATCH 1/8] [d3d11] Control quad subdivision through manager IPC
 
 ---
  QUAD_SUBDIVISION.md                  |   8 ++
@@ -557,7 +557,7 @@ index f13567cc..55caad91 100644
 From dfb250c44ece262a78a40d32c2fb8b0ad7b31d12 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:18:43 +0900
-Subject: [PATCH 2/7] [d3d11] Discard stale quad snapshots after IPC disable
+Subject: [PATCH 2/8] [d3d11] Discard stale quad snapshots after IPC disable
 
 ---
  src/d3d11/d3d11_buffer.cpp           |  3 +--
@@ -775,7 +775,7 @@ index 55caad91..71d0a138 100644
 From 25a4273763b522ec81417794e6985abc871455e6 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:50:57 +0900
-Subject: [PATCH 3/7] [d3d11] Recover quad input layouts created before IPC
+Subject: [PATCH 3/8] [d3d11] Recover quad input layouts created before IPC
  enable
 
 ---
@@ -1013,7 +1013,7 @@ index 7cd83842..22466763 100644
 From 17c77fa4187ec0d06c30e359671aa850f923e597 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 04:03:23 +0900
-Subject: [PATCH 4/7] [d3d11] Read back missing quad geometry asynchronously
+Subject: [PATCH 4/8] [d3d11] Read back missing quad geometry asynchronously
 
 ---
  QUAD_SUBDIVISION.md                  |   6 +
@@ -1505,7 +1505,7 @@ index 00000000..b457393b
 From 8864d5a5978e91987640ac90c6f6776484ce2a24 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sun, 13 Dec 2026 15:04:32 +0900
-Subject: [PATCH 5/7] [d3d11] Keep quad analysis enabled from startup
+Subject: [PATCH 5/8] [d3d11] Keep quad analysis enabled from startup
 
 ---
  QUAD_SUBDIVISION.md                  |  8 +++-
@@ -1960,7 +1960,7 @@ index 41e06742..6cadbe31 100644
 From 675836d30eed1f2b27c7c1054fc5acee006861b8 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sun, 13 Dec 2026 15:11:41 +0900
-Subject: [PATCH 6/7] [d3d11] Subdivide verified planes by distance from the
+Subject: [PATCH 6/8] [d3d11] Subdivide verified planes by distance from the
  origin
 
 ---
@@ -2875,7 +2875,7 @@ index 720a8f47..95893bbf 100644
 From 26e9269ff776ee08ed2635c9b2acf62fea63c99e Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sun, 13 Dec 2026 15:26:43 +0900
-Subject: [PATCH 7/7] [d3d11] Allow approved planes to use the model origin
+Subject: [PATCH 7/8] [d3d11] Allow approved planes to use the model origin
 
 ---
  QUAD_SUBDIVISION.md                  |  4 ++-
@@ -3260,6 +3260,238 @@ index 95893bbf..c4f5b20d 100644
    }));
  
    std::filesystem::remove_all(root);
+-- 
+2.56.1
+
+
+From f1f9637fac81691531189be6f0a4f4ba2b196bf3 Mon Sep 17 00:00:00 2001
+From: OpenAI Codex <codex@openai.com>
+Date: Sun, 13 Dec 2026 16:05:14 +0900
+Subject: [PATCH 8/8] [d3d11] Scale distance subdivision detail from QS
+ profiles
+
+---
+ src/d3d11/d3d11_quad_analysis.cpp    |  3 ++-
+ src/d3d11/d3d11_quad_distance.cpp    | 14 ++++++++------
+ src/d3d11/d3d11_quad_distance.h      |  4 +++-
+ src/d3d11/d3d11_quad_profiles.cpp    |  8 +++++++-
+ src/d3d11/d3d11_quad_profiles.h      |  1 +
+ src/d3d11/d3d11_quad_subdivision.cpp | 13 ++++++++++---
+ tests/quad_distance_profiles.cpp     | 18 ++++++++++++++----
+ 7 files changed, 45 insertions(+), 16 deletions(-)
+
+diff --git a/src/d3d11/d3d11_quad_analysis.cpp b/src/d3d11/d3d11_quad_analysis.cpp
+index 61d7a536..a51023ca 100644
+--- a/src/d3d11/d3d11_quad_analysis.cpp
++++ b/src/d3d11/d3d11_quad_analysis.cpp
+@@ -884,7 +884,8 @@ namespace dxvk {
+     }
+     if (!m_directoryError)
+       Logger::info(str::format("D3D11 quad analysis: profiles reloaded, verified ", next->verified.size(),
+-        ", hidden ", next->hidden.size(), ", hidden plane reports ", next->hiddenPlanes.size()));
++        ", hidden ", next->hidden.size(), ", hidden plane reports ", next->hiddenPlanes.size(),
++        ", subdivision detail multiplier ", next->detailMultiplier));
+   }
+ 
+ }
+diff --git a/src/d3d11/d3d11_quad_distance.cpp b/src/d3d11/d3d11_quad_distance.cpp
+index 7f0504bd..e74f3d2c 100644
+--- a/src/d3d11/d3d11_quad_distance.cpp
++++ b/src/d3d11/d3d11_quad_distance.cpp
+@@ -82,14 +82,14 @@ namespace dxvk {
+       return result;
+     }
+ 
+-    bool needsSplit(const Point& a, const Point& b) {
++    bool needsSplit(const Point& a, const Point& b, double squared, double detailMultiplier) {
++      double nearLimit = NearEdgeLimit / detailMultiplier;
++      if (squared <= nearLimit * nearLimit)
++        return false;
++
+       const auto& start = std::min(a, b);
+       const auto& end = std::max(a, b);
+       auto delta = subtract(end, start);
+-      double squared = dot(delta, delta);
+-
+-      if (squared <= NearEdgeLimit * NearEdgeLimit)
+-        return false;
+ 
+       double t = std::clamp(-dot(start, delta) / squared, 0.0, 1.0);
+       Point closest = { start[0] + t * delta[0], start[1] + t * delta[1], start[2] + t * delta[2] };
+@@ -103,6 +103,7 @@ namespace dxvk {
+         boundary *= 10.0;
+       }
+ 
++      limit /= detailMultiplier;
+       return squared > limit * limit;
+     }
+ 
+@@ -252,7 +253,8 @@ namespace dxvk {
+           const auto& b = triangle[(j + 1) % 3].position;
+           auto delta = subtract(b, a);
+           double squared = dot(delta, delta);
+-          if (std::isfinite(squared) && squared > longestSquared && needsSplit(a, b)) {
++          if (std::isfinite(squared) && squared > longestSquared
++           && needsSplit(a, b, squared, space.detailMultiplier)) {
+             longest = j;
+             longestSquared = squared;
+           }
+diff --git a/src/d3d11/d3d11_quad_distance.h b/src/d3d11/d3d11_quad_distance.h
+index 21972392..cd1000de 100644
+--- a/src/d3d11/d3d11_quad_distance.h
++++ b/src/d3d11/d3d11_quad_distance.h
+@@ -13,6 +13,7 @@ namespace dxvk {
+   struct D3D11QuadDistanceSpace {
+     std::optional<std::array<float, 16>> model;
+     bool forceModelOrigin = false;
++    double detailMultiplier = 1.0;
+ 
+     bool local() const {
+       return !model;
+@@ -23,7 +24,8 @@ namespace dxvk {
+     }
+ 
+     bool operator==(const D3D11QuadDistanceSpace& other) const {
+-      return model == other.model && forceModelOrigin == other.forceModelOrigin;
++      return model == other.model && forceModelOrigin == other.forceModelOrigin
++          && detailMultiplier == other.detailMultiplier;
+     }
+   };
+ 
+diff --git a/src/d3d11/d3d11_quad_profiles.cpp b/src/d3d11/d3d11_quad_profiles.cpp
+index ba49c17e..331b6250 100644
+--- a/src/d3d11/d3d11_quad_profiles.cpp
++++ b/src/d3d11/d3d11_quad_profiles.cpp
+@@ -218,7 +218,8 @@ namespace dxvk {
+   }
+ 
+   bool D3D11QuadLiveProfiles::operator==(const D3D11QuadLiveProfiles& other) const {
+-    return verified == other.verified && hidden == other.hidden && hiddenPlanes == other.hiddenPlanes;
++    return verified == other.verified && hidden == other.hidden && hiddenPlanes == other.hiddenPlanes
++        && detailMultiplier == other.detailMultiplier;
+   }
+ 
+   bool parseQuadPair(std::string_view text, D3D11QuadPair& pair) {
+@@ -274,6 +275,11 @@ namespace dxvk {
+           readProfileContents(record.substr(1), Role::Verified, result);
+         else if (record.front() == 'H' && !verifiedOnly)
+           readProfileContents(record.substr(1), Role::Hidden, result);
++        else if (record.front() == 'D') {
++          double multiplier = parseSize(record.substr(1));
++          if (multiplier >= 0.01 && multiplier <= 100.0)
++            result.detailMultiplier = multiplier;
++        }
+       }
+       return result;
+     }
+diff --git a/src/d3d11/d3d11_quad_profiles.h b/src/d3d11/d3d11_quad_profiles.h
+index 2fce1319..a06af918 100644
+--- a/src/d3d11/d3d11_quad_profiles.h
++++ b/src/d3d11/d3d11_quad_profiles.h
+@@ -47,6 +47,7 @@ namespace dxvk {
+     std::vector<D3D11QuadProfile> verified;
+     std::vector<D3D11QuadPair> hidden;
+     std::vector<HiddenPlane> hiddenPlanes;
++    double detailMultiplier = 1.0;
+ 
+     bool operator==(const D3D11QuadLiveProfiles& other) const;
+   };
+diff --git a/src/d3d11/d3d11_quad_subdivision.cpp b/src/d3d11/d3d11_quad_subdivision.cpp
+index f02f81cf..8f62d2d5 100644
+--- a/src/d3d11/d3d11_quad_subdivision.cpp
++++ b/src/d3d11/d3d11_quad_subdivision.cpp
+@@ -440,10 +440,12 @@ namespace dxvk {
+       constexpr size_t TriangleVertices = 3;
+       D3D11QuadDistanceMesh result;
+       bool manualInputTooFine = false;
++      bool budgeted = space.detailMultiplier > 1.0 || space.usesModelOrigin()
++        || (entry.key && !entry.key->streams.empty());
+       bool complete = subdivideQuadByDistance(geometry, space, [&] (const D3D11QuadDistanceMesh& part) {
+         if (stopping || result.indices.size() + part.indices.size() > UINT32_MAX)
+           return false;
+-        if ((space.usesModelOrigin() || (entry.key && !entry.key->streams.empty())) && result.vertices.size() + part.vertices.size()
++        if (budgeted && result.vertices.size() + part.vertices.size()
+          + (result.indices.size() + part.indices.size()) * sizeof(uint32_t) > LargeMeshBudget) {
+           if (manual) {
+             Logger::warn(str::format("D3D11 quad distance: manual subdivision input too fine for the mesh budget",
+@@ -1351,7 +1353,8 @@ namespace dxvk {
+   void D3D11QuadSubdivision::refreshLiveProfiles() {
+     if (m_liveDirectories && m_analysis) {
+       if (auto profiles = m_analysis->liveProfiles(&m_liveProfileRevision)) {
+-        if (!m_liveProfiles || m_liveProfiles->verified != profiles->verified) {
++        bool verifiedChanged = !m_liveProfiles || m_liveProfiles->verified != profiles->verified;
++        if (verifiedChanged) {
+           m_planarDrawCounts.clear();
+           m_trianglePatchDrawCounts.clear();
+           m_hasStagedTargets = false;
+@@ -1366,9 +1369,11 @@ namespace dxvk {
+           }
+           std::sort(m_planarDrawCounts.begin(), m_planarDrawCounts.end());
+           std::sort(m_trianglePatchDrawCounts.begin(), m_trianglePatchDrawCounts.end());
++          m_reportedStagedTargets.clear();
++        }
++        if (verifiedChanged || m_liveProfiles->detailMultiplier != profiles->detailMultiplier) {
+           m_reportedDistancePairs.clear();
+           m_reportedDistanceSkips.clear();
+-          m_reportedStagedTargets.clear();
+         }
+         m_liveProfiles = std::move(profiles);
+         m_hiddenDrawCounts.clear();
+@@ -2131,6 +2136,8 @@ namespace dxvk {
+ 
+     if (m_distance) {
+       D3D11QuadDistanceSpace space = { matrix && isAffineModel(*matrix) ? matrix : std::nullopt };
++      if (m_liveProfiles)
++        space.detailMultiplier = m_liveProfiles->detailMultiplier;
+ 
+       bool allowWorldOrigin = space.local() || planar || scale >= 100;
+       if (!allowWorldOrigin && !mayForceModelOrigin) {
+diff --git a/tests/quad_distance_profiles.cpp b/tests/quad_distance_profiles.cpp
+index 197919b6..fa2ef0ac 100644
+--- a/tests/quad_distance_profiles.cpp
++++ b/tests/quad_distance_profiles.cpp
+@@ -3,6 +3,7 @@
+ #include <chrono>
+ #include <cmath>
+ #include <cstring>
++#include <fstream>
+ #include <map>
+ 
+ #include "../src/d3d11/d3d11_quad_distance.h"
+@@ -14,13 +15,15 @@ using Point = std::array<float, 3>;
+ using Component = D3D11QuadDistanceGeometry::Component;
+ 
+ static void testDistance() {
+-  for (const auto [origin, extent, limit] : { std::array{ 0.f, 64.f, 10.f },
+-       std::array{ 550.f, 256.f, 100.f },
+-       std::array{ 7000.f, 1300.f, 1000.f }, std::array{ 70000.f, 13000.f, 10000.f } }) {
++  for (const auto [origin, extent, multiplier, limit] : { std::array{ 0.f, 64.f, 1.f, 10.f },
++       std::array{ 0.f, 64.f, 5.f, 2.f }, std::array{ 550.f, 256.f, 1.f, 100.f },
++       std::array{ 550.f, 256.f, 5.f, 20.f }, std::array{ 550.f, 256.f, 10.f, 10.f },
++       std::array{ 550.f, 256.f, 0.5f, 200.f },
++       std::array{ 7000.f, 1300.f, 1.f, 1000.f }, std::array{ 70000.f, 13000.f, 1.f, 10000.f } }) {
+     D3D11QuadDistanceGeometry geometry;
+     const D3D11QuadDistanceSpace space = { std::array<float, 16> {
+       1,0,0,0, 0,1,0,0, 0,0,1,0, origin,0,0,1,
+-    } };
++    }, false, multiplier };
+     geometry.positions = { Point{0,0,0}, Point{extent,0,0}, Point{0,0,extent} };
+     geometry.stride = sizeof(Point);
+     geometry.fields = { { 0, sizeof(Point), Component::Float32 } };
+@@ -238,6 +241,13 @@ static void testProfileMoves() {
+ 
+   std::filesystem::rename(excluded, file);
+   assert(directory.read(error) == empty);
++
++  D3D11QuadProfileDirectory managed(root, true);
++  std::ofstream(root / "profiles", std::ios::binary) << "D5\x1e";
++  auto detailed = managed.read(error, true);
++  assert(detailed && detailed->detailMultiplier == 5.0 && !(detailed == empty));
++  std::ofstream(root / "profiles", std::ios::binary) << "D0\x1e";
++  assert(managed.read(error) == empty);
+   std::filesystem::remove_all(root);
+ }
+ 
 -- 
 2.56.1
 
