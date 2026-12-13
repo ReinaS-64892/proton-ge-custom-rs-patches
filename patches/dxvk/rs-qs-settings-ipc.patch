@@ -1,7 +1,7 @@
 From 69c9b5fb1a4b257824f964989a121e7a11aa3cbc Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:16:52 +0900
-Subject: [PATCH 1/6] [d3d11] Control quad subdivision through manager IPC
+Subject: [PATCH 1/7] [d3d11] Control quad subdivision through manager IPC
 
 ---
  QUAD_SUBDIVISION.md                  |   8 ++
@@ -557,7 +557,7 @@ index f13567cc..55caad91 100644
 From dfb250c44ece262a78a40d32c2fb8b0ad7b31d12 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:18:43 +0900
-Subject: [PATCH 2/6] [d3d11] Discard stale quad snapshots after IPC disable
+Subject: [PATCH 2/7] [d3d11] Discard stale quad snapshots after IPC disable
 
 ---
  src/d3d11/d3d11_buffer.cpp           |  3 +--
@@ -775,7 +775,7 @@ index 55caad91..71d0a138 100644
 From 25a4273763b522ec81417794e6985abc871455e6 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 03:50:57 +0900
-Subject: [PATCH 3/6] [d3d11] Recover quad input layouts created before IPC
+Subject: [PATCH 3/7] [d3d11] Recover quad input layouts created before IPC
  enable
 
 ---
@@ -1013,7 +1013,7 @@ index 7cd83842..22466763 100644
 From 17c77fa4187ec0d06c30e359671aa850f923e597 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sat, 12 Dec 2026 04:03:23 +0900
-Subject: [PATCH 4/6] [d3d11] Read back missing quad geometry asynchronously
+Subject: [PATCH 4/7] [d3d11] Read back missing quad geometry asynchronously
 
 ---
  QUAD_SUBDIVISION.md                  |   6 +
@@ -1505,7 +1505,7 @@ index 00000000..b457393b
 From 8864d5a5978e91987640ac90c6f6776484ce2a24 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sun, 13 Dec 2026 15:04:32 +0900
-Subject: [PATCH 5/6] [d3d11] Keep quad analysis enabled from startup
+Subject: [PATCH 5/7] [d3d11] Keep quad analysis enabled from startup
 
 ---
  QUAD_SUBDIVISION.md                  |  8 +++-
@@ -1960,7 +1960,7 @@ index 41e06742..6cadbe31 100644
 From 675836d30eed1f2b27c7c1054fc5acee006861b8 Mon Sep 17 00:00:00 2001
 From: OpenAI Codex <codex@openai.com>
 Date: Sun, 13 Dec 2026 15:11:41 +0900
-Subject: [PATCH 6/6] [d3d11] Subdivide verified planes by distance from the
+Subject: [PATCH 6/7] [d3d11] Subdivide verified planes by distance from the
  origin
 
 ---
@@ -2865,6 +2865,398 @@ index 720a8f47..95893bbf 100644
    assert(live && std::any_of(live->verified.begin(), live->verified.end(), [] (const auto& item) {
 -    return item.triangles == 200 && !item.hasModel && item.manualWorldSize == 1500 && item.manualSplitSize == 25;
 +    return item.triangles == 200 && !item.hasModel && item.manualWorldSize == 1500;
+   }));
+ 
+   std::filesystem::remove_all(root);
+-- 
+2.56.1
+
+
+From 26e9269ff776ee08ed2635c9b2acf62fea63c99e Mon Sep 17 00:00:00 2001
+From: OpenAI Codex <codex@openai.com>
+Date: Sun, 13 Dec 2026 15:26:43 +0900
+Subject: [PATCH 7/7] [d3d11] Allow approved planes to use the model origin
+
+---
+ QUAD_SUBDIVISION.md                  |  4 ++-
+ src/d3d11/d3d11_quad_distance.cpp    | 11 ++++--
+ src/d3d11/d3d11_quad_distance.h      |  7 +++-
+ src/d3d11/d3d11_quad_profiles.cpp    |  7 ++--
+ src/d3d11/d3d11_quad_profiles.h      |  1 +
+ src/d3d11/d3d11_quad_subdivision.cpp | 50 +++++++++++++++++++---------
+ src/d3d11/d3d11_quad_subdivision.h   |  3 +-
+ tests/quad_distance_profiles.cpp     | 35 +++++++++++++++++++
+ tests/quad_plane_probe.cpp           |  4 +--
+ 9 files changed, 96 insertions(+), 26 deletions(-)
+
+diff --git a/QUAD_SUBDIVISION.md b/QUAD_SUBDIVISION.md
+index 7f489adf..fb1f3cb9 100644
+--- a/QUAD_SUBDIVISION.md
++++ b/QUAD_SUBDIVISION.md
+@@ -219,7 +219,9 @@ D3D11 フロントエンドは、従来の厳しい形状・入力・状態の
+ # Manual world size (m): 1500
+ ```
+ 
+-`Manual world size (m)` は分割する平面のローカル境界箱の対角線に割り当てる実寸。換算した座標でもモデル原点を基準とし、原点付近は10 m、遠方では距離帯に応じた辺長で分割する。既存レポートの `Manual split size (m)` は読み飛ばす。モデル変換を取得できる描画にはワールド原点からの距離を使用する。
++`Manual world size (m)` は分割する平面のローカル境界箱の対角線に割り当てる実寸。換算した座標でもモデル原点を基準とし、原点付近は10 m、遠方では距離帯に応じた辺長で分割する。既存レポートの `Manual split size (m)` は読み飛ばす。
++
++承認済みレポートに `# Use model origin: true` を入れると、モデル変換を取得できる場合もモデル原点を使う。手動ワールドサイズを指定していればその大きさに換算し、省略時は取得したモデル変換の倍率を使う。指定なしではワールド変換を取得できた描画にワールド原点を使う。
+ 
+ 分割メッシュが予算を超えた場合は元の描画を使い、ログに指定した実寸、生成途中の三角形数、予算、VS・PS ハッシュを出す。
+ 
+diff --git a/src/d3d11/d3d11_quad_distance.cpp b/src/d3d11/d3d11_quad_distance.cpp
+index 5c257223..7f0504bd 100644
+--- a/src/d3d11/d3d11_quad_distance.cpp
++++ b/src/d3d11/d3d11_quad_distance.cpp
+@@ -75,7 +75,7 @@ namespace dxvk {
+       const auto& model = *space.model;
+       Point result = { };
+       for (uint32_t i = 0; i < 3; i++) {
+-        result[i] = model[12 + i];
++        result[i] = space.forceModelOrigin ? 0.0 : model[12 + i];
+         for (uint32_t j = 0; j < 3; j++)
+           result[i] += double(p[j]) * model[4 * j + i];
+       }
+@@ -207,7 +207,12 @@ namespace dxvk {
+     size_t count = geometry.positions.size() / 3;
+     if (!geometry.selectedTriangles.empty() && geometry.selectedTriangles.size() != count)
+       return false;
+-    double localScale = space.local() ? localDistanceScale(geometry) : 1.0;
++    // An explicit size replaces the model's linear scale. Without one,
++    // keep the actual linear transform when it is known.
++    auto metricSpace = space;
++    if (space.usesModelOrigin() && geometry.manualWorldSize > 0.0)
++      metricSpace.model.reset();
++    double localScale = metricSpace.local() ? localDistanceScale(geometry) : 1.0;
+     if (!std::isfinite(localScale) || localScale <= 0.0)
+       return false;
+ 
+@@ -230,7 +235,7 @@ namespace dxvk {
+       const auto* positions = geometry.positions.data() + base;
+       Triangle original = { };
+       for (uint32_t j = 0; j < 3; j++) {
+-        original[j].position = distancePosition(positions[j], space, localScale);
++        original[j].position = distancePosition(positions[j], metricSpace, localScale);
+         if (!std::isfinite(dot(original[j].position, original[j].position)))
+           return false;
+         original[j].weights[j] = 1.0;
+diff --git a/src/d3d11/d3d11_quad_distance.h b/src/d3d11/d3d11_quad_distance.h
+index 9dfc30dc..21972392 100644
+--- a/src/d3d11/d3d11_quad_distance.h
++++ b/src/d3d11/d3d11_quad_distance.h
+@@ -12,13 +12,18 @@ namespace dxvk {
+ 
+   struct D3D11QuadDistanceSpace {
+     std::optional<std::array<float, 16>> model;
++    bool forceModelOrigin = false;
+ 
+     bool local() const {
+       return !model;
+     }
+ 
++    bool usesModelOrigin() const {
++      return !model || forceModelOrigin;
++    }
++
+     bool operator==(const D3D11QuadDistanceSpace& other) const {
+-      return model == other.model;
++      return model == other.model && forceModelOrigin == other.forceModelOrigin;
+     }
+   };
+ 
+diff --git a/src/d3d11/d3d11_quad_profiles.cpp b/src/d3d11/d3d11_quad_profiles.cpp
+index a5a0bed6..ba49c17e 100644
+--- a/src/d3d11/d3d11_quad_profiles.cpp
++++ b/src/d3d11/d3d11_quad_profiles.cpp
+@@ -97,6 +97,7 @@ namespace dxvk {
+       uint32_t planarTriangles = 0;
+       uint32_t topologyTag = 0;
+       double manualWorldSize = 0;
++      bool forceModelOrigin = false;
+       std::optional<Sha1Hash> vs, ps, geometry;
+       std::optional<std::pair<uint32_t, uint32_t>> model;
+       while (!lines.empty()) {
+@@ -130,6 +131,8 @@ namespace dxvk {
+           readHash(geometry);
+         else if (field == "# Manual world size (m)")
+           manualWorldSize = parseSize(line);
++        else if (field == "# Use model origin")
++          forceModelOrigin = trim(line) == "true";
+         else if (field == "# Input topology tag") {
+           if (!parseUint(trim(line), topologyTag) || topologyTag > 98)
+             return;
+@@ -165,7 +168,7 @@ namespace dxvk {
+         addUnique(profiles.hiddenPlanes, { { *vs, *ps }, *geometry, triangles ? triangles : 2u, quad, uint8_t(topologyTag) });
+       else if (role == Role::Verified && triangles)
+         addUnique(profiles.verified, { { *vs, *ps }, *geometry, model ? model->first : 0u, model ? model->second : 0u,
+-          triangles, quad, planarTriangles, bool(model), manualWorldSize, uint8_t(topologyTag) });
++          triangles, quad, planarTriangles, bool(model), manualWorldSize, uint8_t(topologyTag), forceModelOrigin });
+     }
+ 
+     void readProfileFile(const std::filesystem::path& path, Role role, D3D11QuadLiveProfiles& profiles) {
+@@ -210,7 +213,7 @@ namespace dxvk {
+         && slot == other.slot && byteOffset == other.byteOffset
+         && triangles == other.triangles && quad == other.quad
+         && planarTriangles == other.planarTriangles && hasModel == other.hasModel
+-        && manualWorldSize == other.manualWorldSize
++        && manualWorldSize == other.manualWorldSize && forceModelOrigin == other.forceModelOrigin
+         && topologyTag == other.topologyTag;
+   }
+ 
+diff --git a/src/d3d11/d3d11_quad_profiles.h b/src/d3d11/d3d11_quad_profiles.h
+index 2de5f1a8..2fce1319 100644
+--- a/src/d3d11/d3d11_quad_profiles.h
++++ b/src/d3d11/d3d11_quad_profiles.h
+@@ -25,6 +25,7 @@ namespace dxvk {
+     bool hasModel = true;
+     double manualWorldSize = 0.0;
+     uint8_t topologyTag = 0;
++    bool forceModelOrigin = false;
+ 
+     bool operator==(const D3D11QuadProfile& other) const;
+   };
+diff --git a/src/d3d11/d3d11_quad_subdivision.cpp b/src/d3d11/d3d11_quad_subdivision.cpp
+index b5cc045e..f02f81cf 100644
+--- a/src/d3d11/d3d11_quad_subdivision.cpp
++++ b/src/d3d11/d3d11_quad_subdivision.cpp
+@@ -140,6 +140,7 @@ namespace dxvk {
+       D3D11QuadPlaneDraw draw;
+       std::shared_ptr<const D3D11QuadLiveProfiles> profiles;
+       std::vector<D3D11QuadPlaneDraw::Snapshot> streams;
++      bool allowWorldOrigin = true;
+     };
+ 
+     struct Entry {
+@@ -325,7 +326,7 @@ namespace dxvk {
+       }
+     }
+ 
+-    bool loadPlanar(const Entry& entry, D3D11QuadDistanceGeometry& geometry) const {
++    bool loadPlanar(const Entry& entry, D3D11QuadDistanceGeometry& geometry, Space& space) const {
+       const auto& draw = entry.source.draw;
+       const uint8_t* indices = nullptr;
+       if (draw.indexSize) {
+@@ -378,11 +379,15 @@ namespace dxvk {
+         if (approval.shaders != entry.key->shaders || approval.topologyTag != topologyTag || approval.geometry != hash
+          || approval.triangles != geometry.positions.size() / 3)
+           continue;
+-        if (!report || (entry.space.local() && report->manualWorldSize == 0.0 && approval.manualWorldSize > 0.0))
++        if (!report || (approval.forceModelOrigin && !report->forceModelOrigin)
++         || (approval.forceModelOrigin == report->forceModelOrigin
++          && (entry.space.local() || approval.forceModelOrigin)
++          && report->manualWorldSize == 0.0 && approval.manualWorldSize > 0.0))
+           report = &approval;
+       }
+-      if (!report)
++      if (!report || (!entry.source.allowWorldOrigin && !report->forceModelOrigin))
+         return false;
++      space.forceModelOrigin = report->forceModelOrigin;
+       geometry.manualWorldSize = report->manualWorldSize;
+       if (report->planarTriangles != report->triangles) {
+         geometry.selectedTriangles = selectQuadPlaneTriangles(geometry.positions,
+@@ -414,6 +419,7 @@ namespace dxvk {
+ 
+     Mesh build(const Entry& entry) const {
+       const auto& quad = entry.quad;
++      auto space = entry.space;
+       D3D11QuadDistanceGeometry geometry;
+       geometry.stride = quad.stride;
+       for (const auto& attr : quad.attributes) {
+@@ -424,20 +430,20 @@ namespace dxvk {
+         const auto& fields = entry.key->fields;
+         if (fields.count)
+           geometry.fields.assign(fields.fields.begin(), fields.fields.begin() + fields.count);
+-        if (!loadPlanar(entry, geometry))
++        if (!loadPlanar(entry, geometry, space))
+           return { };
+       } else {
+         loadQuad(quad, geometry);
+       }
+ 
+-      bool manual = entry.space.local() && geometry.manualWorldSize > 0.0;
++      bool manual = space.usesModelOrigin() && geometry.manualWorldSize > 0.0;
+       constexpr size_t TriangleVertices = 3;
+       D3D11QuadDistanceMesh result;
+       bool manualInputTooFine = false;
+-      bool complete = subdivideQuadByDistance(geometry, entry.space, [&] (const D3D11QuadDistanceMesh& part) {
++      bool complete = subdivideQuadByDistance(geometry, space, [&] (const D3D11QuadDistanceMesh& part) {
+         if (stopping || result.indices.size() + part.indices.size() > UINT32_MAX)
+           return false;
+-        if ((entry.space.local() || (entry.key && !entry.key->streams.empty())) && result.vertices.size() + part.vertices.size()
++        if ((space.usesModelOrigin() || (entry.key && !entry.key->streams.empty())) && result.vertices.size() + part.vertices.size()
+          + (result.indices.size() + part.indices.size()) * sizeof(uint32_t) > LargeMeshBudget) {
+           if (manual) {
+             Logger::warn(str::format("D3D11 quad distance: manual subdivision input too fine for the mesh budget",
+@@ -524,11 +530,10 @@ namespace dxvk {
+       device->waitForResource(*indices, DxvkAccess::Write);
+       Logger::info(str::format("D3D11 quad distance: prepared ", result.indices.size() / 3,
+         entry.source.draw.patchPoints ? " three-control-point patches" : " triangles",
+-        entry.space.local() && geometry.manualWorldSize > 0.0
+-          ? str::format(", manual world size ", geometry.manualWorldSize, " m")
++        manual ? str::format(", manual world size ", geometry.manualWorldSize, " m")
+           : ""));
+       return { DxvkBufferSlice(std::move(vertices)), DxvkBufferSlice(std::move(indices)),
+-               VK_INDEX_TYPE_UINT32, uint32_t(result.indices.size()), 0u, std::move(streams) };
++               VK_INDEX_TYPE_UINT32, uint32_t(result.indices.size()), 0u, std::move(streams), false, space.usesModelOrigin() };
+     }
+   };
+ 
+@@ -1791,6 +1796,10 @@ namespace dxvk {
+       && std::any_of(m_liveProfiles->verified.begin(), m_liveProfiles->verified.end(), [&] (const auto& report) {
+            return (trianglePatch || !report.quad) && matchesDraw(report);
+          });
++    bool mayForceModelOrigin = approved && m_distance
++      && std::any_of(m_liveProfiles->verified.begin(), m_liveProfiles->verified.end(), [&] (const auto& report) {
++           return report.forceModelOrigin && matchesDraw(report);
++         });
+     bool manual = approved && m_distance
+       && std::any_of(m_liveProfiles->verified.begin(), m_liveProfiles->verified.end(), [&] (const auto& report) {
+            return report.manualWorldSize > 0.0 && matchesDraw(report);
+@@ -2032,7 +2041,7 @@ namespace dxvk {
+         uint64_t(offset) + (uint64_t(range.second) + 1u) * stride, readbacks, pending);
+     };
+ 
+-    bool buffered = planar || flexible || manual;
++    bool buffered = planar || flexible || manual || mayForceModelOrigin;
+     if (!buffered) {
+       auto vertices = known(*vb.buffer.ptr());
+       auto indices = indexed ? known(*ib.buffer.ptr()) : BufferData();
+@@ -2123,11 +2132,18 @@ namespace dxvk {
+     if (m_distance) {
+       D3D11QuadDistanceSpace space = { matrix && isAffineModel(*matrix) ? matrix : std::nullopt };
+ 
+-      if (!space.local() && !planar && scale < 100) {
++      bool allowWorldOrigin = space.local() || planar || scale >= 100;
++      if (!allowWorldOrigin && !mayForceModelOrigin) {
+         count(&Counters::belowThreshold);
+         return { };
+       }
+ 
++      if (space.model && mayForceModelOrigin
++       && std::none_of(m_liveProfiles->verified.begin(), m_liveProfiles->verified.end(), [&] (const auto& report) {
++            return !report.forceModelOrigin && matchesDraw(report);
++          }))
++        std::fill_n(space.model->begin() + 12, 3, 0.0f);
++
+       Mesh mesh;
+       bool evaluated = false;
+       if (buffered) {
+@@ -2147,7 +2163,7 @@ namespace dxvk {
+           draw.firstIndex, draw.indexCount, uint32_t(draw.vertexOffset), vb.offset,
+           (uint64_t(indexSize | (strip ? 8u : 0u) | (uint32_t(source.patchPoints) << 4)) << 32) | source.indexOffset,
+           m_liveProfileRevision }, pair, fields, std::nullopt, std::move(streams) };
+-        DistanceWorker::PlanarSource job = { std::move(source), m_liveProfiles, { } };
++        DistanceWorker::PlanarSource job = { std::move(source), m_liveProfiles, { }, allowWorldOrigin };
+         job.streams.reserve(key.streams.size());
+         for (const auto& stream : key.streams)
+           job.streams.push_back(snapshot(*ia.vertexBuffers[stream.slot].buffer.ptr()));
+@@ -2227,12 +2243,14 @@ namespace dxvk {
+       if (mesh.indexCount) {
+         count(&Counters::replaced);
+         mesh.slot = vertexBinding;
++        auto reported = std::pair { pair, mesh.modelOrigin };
+         if (m_reportedDistancePairs.size() < MaxReportedPairs
+-         && std::find(m_reportedDistancePairs.begin(), m_reportedDistancePairs.end(), pair) == m_reportedDistancePairs.end()) {
+-          m_reportedDistancePairs.push_back(pair);
++         && std::find(m_reportedDistancePairs.begin(), m_reportedDistancePairs.end(), reported) == m_reportedDistancePairs.end()) {
++          m_reportedDistancePairs.push_back(reported);
+           Logger::info(str::format("D3D11 quad distance: using ", mesh.indexCount / 3,
+             trianglePatch ? " three-control-point patches, VS " : " triangles, VS ", vs.toString(),
+-            ", PS ", ps.toString(), space.local() ? ", local-coordinate subdivision (model origin)" : ", world-origin subdivision",
++            ", PS ", ps.toString(), space.local() ? ", local-coordinate subdivision (model origin)"
++              : mesh.modelOrigin ? ", model-origin subdivision (manual override)" : ", world-origin subdivision",
+             mesh.streams ? str::format(", vertex streams ", mesh.streams->size()) : "",
+             unboundSlots || constantSlots ? str::format(", kept ", unboundSlots, " unbound and ",
+               constantSlots, " zero-stride vertex slots") : ""));
+diff --git a/src/d3d11/d3d11_quad_subdivision.h b/src/d3d11/d3d11_quad_subdivision.h
+index 6cadbe31..c5929a15 100644
+--- a/src/d3d11/d3d11_quad_subdivision.h
++++ b/src/d3d11/d3d11_quad_subdivision.h
+@@ -51,6 +51,7 @@ namespace dxvk {
+       uint32_t slot = 0;
+       std::shared_ptr<const std::vector<VertexStream>> streams = nullptr;
+       bool manualInputTooFine = false;
++      bool modelOrigin = false;
+     };
+ 
+     struct DrawResult {
+@@ -210,7 +211,7 @@ namespace dxvk {
+     std::chrono::steady_clock::time_point m_nextCapture = { };
+     uint32_t m_captureDevice = 0;
+     uint64_t m_captureSamples = 0;
+-    std::vector<D3D11QuadPair> m_reportedDistancePairs;
++    std::vector<std::pair<D3D11QuadPair, bool>> m_reportedDistancePairs;
+     std::vector<std::pair<D3D11QuadPair, std::string_view>> m_reportedDistanceSkips;
+     std::unique_ptr<D3D11QuadAnalysis> m_analysis;
+     std::shared_ptr<const D3D11QuadLiveProfiles> m_liveProfiles;
+diff --git a/tests/quad_distance_profiles.cpp b/tests/quad_distance_profiles.cpp
+index ecf4d5d5..197919b6 100644
+--- a/tests/quad_distance_profiles.cpp
++++ b/tests/quad_distance_profiles.cpp
+@@ -106,6 +106,40 @@ static void testLocalOriginAndManualSize() {
+ }
+ 
+ 
++static void testManualModelOriginWithKnownWorldTransform() {
++  D3D11QuadDistanceGeometry geometry;
++  geometry.positions = { Point{0,0,0}, Point{2,0,0}, Point{0,0,2} };
++  geometry.stride = sizeof(Point);
++  geometry.vertices.resize(geometry.positions.size() * sizeof(Point));
++  std::memcpy(geometry.vertices.data(), geometry.positions.data(), geometry.vertices.size());
++
++  D3D11QuadDistanceSpace space = { std::array<float, 16> {
++    64,0,0,0, 0,64,0,0, 0,0,64,0, 20000,0,0,1,
++  } };
++  auto count = [&] {
++    size_t result = 0;
++    subdivideQuadByDistance(geometry, space, [&] (const D3D11QuadDistanceMesh& mesh) {
++      result += mesh.indices.size() / 3;
++      return true;
++    });
++    return result;
++  };
++
++  assert(count() == 0);
++  space.forceModelOrigin = true;
++  auto actualScale = count();
++  assert(actualScale > 1);
++  (*space.model)[12] = -20000;
++  assert(count() == actualScale);
++
++  geometry.manualWorldSize = 40;
++  auto manualScale = count();
++  assert(manualScale > 1 && manualScale < actualScale);
++  space.model.reset();
++  assert(count() == manualScale);
++}
++
++
+ static void testPackedVertexAttributes() {
+   struct Vertex {
+     Point position;
+@@ -211,6 +245,7 @@ int main() {
+   testDistance();
+   testSharedDiagonal();
+   testLocalOriginAndManualSize();
++  testManualModelOriginWithKnownWorldTransform();
+   testPackedVertexAttributes();
+   testProfileMoves();
+ }
+diff --git a/tests/quad_plane_probe.cpp b/tests/quad_plane_probe.cpp
+index 95893bbf..c4f5b20d 100644
+--- a/tests/quad_plane_probe.cpp
++++ b/tests/quad_plane_probe.cpp
+@@ -189,11 +189,11 @@ static void checkSuggestion(const D3D11QuadPlaneMeasurement& plane) {
+   std::filesystem::rename(unity, approved / unity.filename());
+   {
+     std::ofstream manual(approved / unity.filename(), std::ios::app);
+-    manual << "# Manual world size (m): 1500\n# Manual split size (m): 25\n";
++    manual << "# Manual world size (m): 1500\n# Manual split size (m): 25\n# Use model origin: true\n";
+   }
+   live = profiles.read(error);
+   assert(live && std::any_of(live->verified.begin(), live->verified.end(), [] (const auto& item) {
+-    return item.triangles == 200 && !item.hasModel && item.manualWorldSize == 1500;
++    return item.triangles == 200 && !item.hasModel && item.manualWorldSize == 1500 && item.forceModelOrigin;
    }));
  
    std::filesystem::remove_all(root);
