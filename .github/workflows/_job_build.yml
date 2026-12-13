@@ -55,6 +55,8 @@ jobs:
 
       - name: Patch
         run: |
+          # DXVK also fetches from the RS fork. Keep the upstream trees available for that fetch.
+          git -c fetch.recurseSubmodules=false submodule update --init --recursive -- dxvk
           # Follow pinned checkouts without fetching submodules of historical commits.
           git -c fetch.recurseSubmodules=false submodule update --init --filter=tree:0 --recursive
           # Fail immediately on an RS merge or GE DXVK patch error.
