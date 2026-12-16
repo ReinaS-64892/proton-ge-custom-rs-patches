@@ -27,6 +27,8 @@ apply_all_in_dir() {
     git clean -xdf
     # Peggle Deluxe on widescreen monitors: top left 800x600 of the screen shown enlarged (#1056).
     apply_patch "../patches/d7vk/d3d7-use-the-flip-chain-for-the-back-buffer-with-an-off-screen-render-target.patch"
+    # Gabriel Knight 3: the software cursor leaves trails in the main menu (Flip didn't swap the buffers).
+    apply_patch "../patches/d7vk/ddraw-swap-the-buffers-on-flip-with-an-emulated-front-buffer.patch"
     popd
 
     pushd openvr
@@ -45,6 +47,7 @@ apply_all_in_dir() {
     echo "VKD3D-PROTON: clamp wave size for Silent Hill: Townfall (GPU hang on wave64-only AMD GPUs, #1014)"
     echo "VKD3D-PROTON: dxbc-spirv: upstream boolean evaluation cache and fixes from 2026-11-28 (Black Desert shader compile hang, #1008)"
     echo "VKD3D-PROTON: dxbc-spirv: upstream fix for the cache above, 05f37887 (shader miscompiles in 11-15, #1032)"
+    echo "VKD3D-PROTON: disable VK_EXT_descriptor_heap on NVIDIA's driver (black scene with only the HUD visible, vkd3d-proton#2872), PROTON_VKD3D_DESCRIPTOR_HEAP=1 keeps it"
     apply_all_in_dir "../patches/vkd3d-proton/"
     popd
 
@@ -64,6 +67,8 @@ apply_all_in_dir() {
     git reset --hard HEAD
     git clean -xdf
     echo "LOW_LATENCY_LAYER: use relative library path"
+    # 0002/0003 are from an unmerged fork (oynqr/low_latency_layer); drop them once upstream has its own fix for its issue 39 (GPU hangs on RADV, #1118)
+    echo "LOW_LATENCY_LAYER: -PENDING- only reuse timestamp command buffers once their submission completed"
     apply_all_in_dir "../../patches/low_latency_layer"
     popd
 
@@ -96,7 +101,8 @@ apply_all_in_dir() {
 
     git checkout -- \
         vrclient_x64/json_converter.cpp \
-        vrclient_x64/unix_private.h
+        vrclient_x64/unix_private.h \
+        vrclient_x64/unixlib.cpp
 
     echo "VRCLIENT: apply build fixes"
     apply_all_in_dir "patches/vrclient"
@@ -516,6 +522,11 @@ apply_all_in_dir() {
     apply_patch "../patches/wine-hotfixes/pending/0001-server-Dynamically-relocate-.exes-by-default-too.patch"
     apply_patch "../patches/wine-hotfixes/pending/0002-ntdll-allow-disabling-executable-ASLR.patch"
 
+    # 0001 above also stopped relocating DLLs that have code but no relocation table: winepulse.drv, winealsa.drv and 13 more 64-bit
+    # modules were loaded at 0x180000000 since, where Atelier Yumia's heap would go; it lands out of the game's reach instead (#1127)
+    echo "WINE: -CUSTOM- Dynamically relocate DLLs without a relocation table again, as upstream does"
+    apply_patch "../patches/wine-hotfixes/pending/server-relocate-dlls-without-relocation-table.patch"
+
 ### END WINE PENDING UPSTREAM SECTION ###
 
 
@@ -560,6 +571,10 @@ apply_all_in_dir() {
     # FSR4_MODEL=int8 with DXIL_SPIRV_CONFIG=wmma_rdna3_workaround still gave the FP8 model on RDNA3 (#1074)
     echo "WINE: -FSR4- don't report the emulated FP8 where FSR4_MODEL asks for an INT8 model"
     apply_patch "../patches/proton/fsr4-model-int8-without-emulated-fp8.patch"
+
+    # AMD's FSR 4 frame generation provider only sets up ML frame generation on Windows 11 (#1103)
+    echo "WINE: -FSR4- report Windows 11 to the FSR 4 frame generation provider"
+    apply_patch "../patches/proton/fsr4-report-windows-11-to-the-frame-generation-provider.patch"
 
     # https://github.com/GloriousEggroll/proton-ge-custom/pull/759
     echo "WINE: -PERF- read QueryPerformanceCounter from the TSC in user mode (DCS World: 39 -> 62 FPS)"
@@ -712,6 +727,10 @@ apply_all_in_dir() {
     apply_patch "../patches/wine-hotfixes/pending/winedmo-disable-d3d11-aware-for-phantom-blade-zero.patch"
     # FlatOut 2 (#939): XInput deadlocked when first called with the loader lock held
     apply_patch "../patches/wine-hotfixes/pending/xinput-dont-wait-for-update-thread-under-loader-lock.patch"
+    # XInput hotplug: never wait on an unfinished HID read while holding xinput_cs.
+    apply_patch "../patches/wine-hotfixes/pending/xinput-avoid-blocking-on-stale-read-event.patch"
+    # Optional asynchronous state polling for games sensitive to hotplug stalls.
+    apply_patch "../patches/wine-hotfixes/pending/xinput-opt-in-async-state-poll.patch"
     # Le Mans Ultimate VR loads a .cur cursor through D3DX (#944)
     apply_patch "../patches/wine-hotfixes/pending/d3dx-cur-ico-loading-for-le-mans-ultimate.patch"
     apply_patch "../patches/wine-hotfixes/pending/d3dx-cur-ico-bounds-and-cursor-alpha-for-le-mans-ultimate.patch"
@@ -741,6 +760,9 @@ apply_all_in_dir() {
     # Assetto Corsa + Custom Shaders Patch: CSP checks its signed dwrite.dll with CryptSIPVerifyIndirectData;
     # the stub made online servers (No Hesi scores, Setup Exchange) reject Linux clients
     apply_patch "../patches/wine-hotfixes/pending/wintrust-implement-cryptsipverifyindirectdata.patch"
+    # Assetto Corsa: the No Hesi Launcher updater requires a timestamped Authenticode signature; Wine did not
+    # record RFC 3161 timestamps as counter signers, so every update failed "publisher verification"
+    apply_patch "../patches/wine-hotfixes/pending/wintrust-record-rfc3161-timestamps.patch"
     # WritePrivateProfileStringA: values over 32766 characters failed and freed an uninitialized buffer
     apply_patch "../patches/wine-hotfixes/pending/kernel32-write-profile-string-a-allow-values-over-32k.patch"
     # Layered overlay DIRECT mode: input shape never updated for windows reaching past the screen (#752)
@@ -888,6 +910,9 @@ apply_all_in_dir() {
     echo "WINE: -WINEBUS- keep DualSense haptics over Bluetooth when games request compatible vibration (Death Stranding DC classic rumble, #1025)"
     apply_patch "../patches/wine-hotfixes/pending/winebus-keep-dualsense-haptics-over-bluetooth-when-games-request-compatible-vibration.patch"
 
+    echo "WINE: -WINEBUS- send DualShock 4 rumble and lightbar together over Bluetooth (Diablo IV lightbar turned off when the game rumbled, #1106)"
+    apply_patch "../patches/wine-hotfixes/pending/winebus-send-dualshock4-rumble-and-lightbar-together-over-bluetooth.patch"
+
     echo "WINE: -WAYLAND- don't name character keys in the layout's key names (lowercase hotkey labels in StarCraft II / CoH2, #1027)"
     apply_patch "../patches/wine-hotfixes/pending/winewayland-dont-name-character-keys-in-the-layout-key-names.patch"
 
@@ -998,12 +1023,33 @@ apply_all_in_dir() {
     echo "WINE: -WINEWAYLAND- stack the client surfaces of a toplevel's windows in the Win32 Z order (#1091: Autodesk Fusion's 3D view went black under its UI child's surface)"
     apply_patch "../patches/wine-hotfixes/pending/winewayland-stack-the-client-surfaces-of-a-toplevels-windows-in-the-win32-z-order.patch"
 
+    echo "WINE: -SERVER- collect punch-through holes under WS_EX_TRANSPARENT windows (an embedded browser in another process got no hole and the toplevel painted over it)"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-punch-through-holes-under-transparent-windows.patch"
+
     # after the patch above, which it changes
     echo "WINE: -WINEWAYLAND- ask for a minimize once the window thread is done with its calls (#975: Warframe's 2 ms minimize and restore before fullscreen made GNOME take its focus, the game minimized itself)"
     apply_patch "../patches/wine-hotfixes/pending/winewayland-ask-for-a-minimize-once-the-window-thread-is-done-with-its-calls.patch"
 
     echo "WINE: -WINEWAYLAND- don't recreate a popup the compositor dismissed again at the same place (#1092: Autodesk Fusion's window thread froze recreating a notification popup mutter kept dismissing)"
     apply_patch "../patches/wine-hotfixes/pending/winewayland-dont-recreate-a-popup-dismissed-again-at-the-same-place.patch"
+
+    echo "WINE: -WINEWAYLAND- attach an owned window without WS_POPUP to its owner instead of making it a popup (#1098: Vermintide 2's launcher Play button stayed above other windows on KWin)"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-attach-an-owned-window-without-ws-popup-to-its-owner.patch"
+    echo "WINE: -WINEWAYLAND- keep a window attached to its owner above the owner's surface (#1098: Vermintide 2's launcher Play button was hidden behind the launcher)"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-keep-a-window-attached-to-its-owner-above-the-owners-surface.patch"
+    echo "WINE: -WINEWAYLAND- reattach windows to a new surface of their owner (#1098: Vermintide 2's launcher Play button stayed hidden until hovered)"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-reattach-windows-to-a-new-surface-of-their-owner.patch"
+    echo "WINE: -WINEWAYLAND- keep the rectangles of a minimized window (#1098: Vermintide 2's launcher came back at the top left after a minimize on KWin)"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-keep-the-rectangles-of-a-minimized-window.patch"
+    echo "WINE: -WINEWAYLAND- ask for a minimize that the window thread doesn't get to (#1098: Vermintide 2's launcher and Play button stayed on screen while the game ran)"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-ask-for-a-minimize-that-the-window-thread-doesnt-get-to.patch"
+
+    echo "WINE: -WINEWAYLAND- don't map a minimized window with a hidden owner (#1098: KWin brought Vermintide 2's launcher and Play button back over the game)"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-dont-map-a-minimized-window-with-a-hidden-owner.patch"
+
+    # Hybrid GPUs (Wine-Wayland): cross-process windows handed the iGPU compositor dma-bufs in the dGPU's VRAM, which it cannot map; gnome-shell aborted
+    echo "WINE: -WINEWAYLAND- keep cross-GPU hwnd dma-bufs out of VRAM (hybrid laptops: GNOME crashed when Autodesk Fusion opened a drawing)"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-winewayland-keep-cross-gpu-hwnd-dmabufs-out-of-vram.patch"
 
     # stands in for upstream Wine 87997d30 ("opengl32: Unset current context on thread detach", Wine 11.12), drop once Valve's tree has it
     echo "WINE: -OPENGL32- release the current context of an exiting thread (#1093: Autodesk Fusion's 3D views froze after a worker thread exited with the shared context current)"
@@ -1025,6 +1071,92 @@ apply_all_in_dir() {
     # Proton's wineserver exits as soon as its last process does (master_socket_timeout 0); a client queued on its socket was reset
     echo "WINE: -NTDLL- connect again when an exiting wineserver resets the connection (umu-protonfixes#640: winetricks corefonts failed with \"recvmsg: Connection reset by peer\")"
     apply_patch "../patches/wine-hotfixes/pending/ntdll-connect-again-when-an-exiting-server-resets-the-connection.patch"
+
+    # NumLock on at launch: the first key event sent a fake NumLock press and release to the game (wine bug 59055)
+    echo "WINE: -X11- winex11: sync lock key toggles when a window gains focus (StarCraft II ignored control group double-taps when NumLock was on at launch)"
+    apply_patch "../patches/wine-hotfixes/pending/winex11-sync-lock-toggles-on-keymapnotify.patch"
+
+    # Negative lookups in large directories on case-sensitive FS scanned readdir() twice (once for <name>, once for reparse point <name>?)
+    echo "WINE: -NTDLL- check reparse point suffix in a single find_file_in_dir pass (halves readdir scans on missing lookups in large directories)"
+    apply_patch "../patches/wine-hotfixes/pending/ntdll-single-pass-reparse-lookup.patch"
+
+    # File dialogs: add address box, New folder / View buttons, and remembered dialog size to IFileDialog (plus fix DoNewFolder error handling)
+    echo "WINE: -PENDING- shell32, comdlg32: add address box, toolbar buttons, and remembered size to item dialog"
+    apply_patch "../patches/wine-hotfixes/pending/shell32-fix-do-new-folder-error-handling.patch"
+    apply_patch "../patches/wine-hotfixes/pending/comdlg32-itemdlg-address-box-and-toolbar.patch"
+
+    # File dialogs: fix defensive helper bugs in comdlg32 and add opt-in PROTON_USE_VISTA_FILE_DIALOG=1 routing from GetOpenFileName/GetSaveFileName to IFileDialog
+    echo "WINE: -PENDING- comdlg32: fix file dialog helper crashes/leaks and add opt-in Vista file dialog routing"
+    apply_patch "../patches/wine-hotfixes/pending/comdlg32-fix-file-dialog-helper-crashes-and-leaks.patch"
+    apply_patch "../patches/wine-hotfixes/pending/comdlg32-opt-in-vista-file-dialog.patch"
+
+    # File dialogs: remember the user's last selected view mode across openings (ItemDialogViewMode / ClassicViewMode)
+    echo "WINE: -PENDING- comdlg32: remember the file dialog view mode"
+    apply_patch "../patches/wine-hotfixes/pending/comdlg32-remember-file-dialog-view-mode.patch"
+
+    # Folder selection dialogs (IFileDialog + FOS_PICKFOLDERS, Battle.net "Change"/"Locate the game"): Open did nothing since 11-18 (#1130)
+    echo "WINE: -PENDING- comdlg32: return the folder chosen in a pick-folders item dialog"
+    apply_patch "../patches/wine-hotfixes/pending/comdlg32-return-the-folder-chosen-in-a-pick-folders-dialog.patch"
+
+    # Gabriel Knight 3 with D7VK: window updates swapped the shown client window with the Wine ddraw's unused GL surface, black/flickering videos and menu
+    echo "WINE: -PENDING- winex11: don't take the window from another client window on updates"
+    apply_patch "../patches/wine-hotfixes/pending/winex11-keep-the-attached-client-window-on-updates.patch"
+
+    # Wine-Wayland: the Steam overlay was scaled along with games in lower resolutions (Gabriel Knight 3 at 640x480)
+    echo "WINE: -PENDING- win32u: use the Vulkan fullscreen hack on Wayland"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-fshack-scale-vulkan-swapchains-on-wayland.patch"
+
+    # Wine-Wayland: vsynced Vulkan games stopped while their window was on another workspace, The Finals crashed after a minute (#1120)
+    echo "WINE: -PENDING- win32u, winewayland: discard FIFO frames the compositor does not show"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-winewayland-discard-fifo-frames-the-compositor-does-not-show.patch"
+
+    # Follow-ups to the above: with AMD Anti-Lag on RADV the frames stopped for seconds after the window came back (The Finals, #1120), and a test program could stay frozen
+    echo "WINE: -PENDING- win32u: return from present waits for released frames, restart the host's Anti-Lag when presents resume"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-return-from-present-waits-for-released-frames.patch"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-restart-anti-lag-when-host-presents-resume.patch"
+
+    # ShowWindow on a message-only window made it the foreground window (staging user32-message-order), and it counted as visible (wine-wayland 0176); The Finals loses the foreground that way before its menu ignores clicks (#1126, confirmed by the reporter)
+    echo "WINE: -PENDING- win32u: keep message-only windows out of activation and visibility"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-keep-message-only-windows-out-of-activation.patch"
+
+    # The constant alpha of a layered window (LWA_ALPHA) was dropped when its surface got a role: such windows were opaque on compositors with wp_alpha_modifier_v1 (#1129)
+    echo "WINE: -PENDING- winewayland: keep the constant alpha of a window when its surface gets a role"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-keep-the-constant-alpha-of-a-window-when-its-surface-gets-a-role.patch"
+
+    # From ulrieg (#1129): Autodesk Fusion's New Design dialog opened behind a black window. Qt's dimming overlay was an xdg_popup above the dialog, and mutter has no wp_alpha_modifier_v1
+    echo "WINE: -PENDING- winewayland: keep a popup covering its owner below the owner's dialogs"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-keep-a-popup-covering-its-owner-below-the-owners-dialogs.patch"
+
+    # Steam overlay of OpenGL games on Wine-Wayland: drawn into the game's own frame by Steam's swap hook
+    # (overlay bridge + liblsteamclient_overlay_glx.so), so Steam's screenshots see the game and windowed
+    # games have it in the right place. PROTON_WAYLAND_GL_OVERLAY_WINDOW=1 keeps the bridge's own window.
+    echo "WINE: -WAYLAND- win32u: let Steam draw its overlay into the frame of OpenGL games"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-let-steam-draw-its-overlay-into-the-frame-of-opengl-games-on-wayland.patch"
+
+    # Wine-Wayland: the overlay in the frame of an OpenGL game was scaled along with the game in lower display
+    # modes. The OpenGL fullscreen hack now works on the Wayland driver; the proton script turns it on where
+    # Steam draws into the frame (WINE_DISABLE_OPENGL_FULLSCREEN_HACK=1 turns it off again)
+    echo "WINE: -WAYLAND- win32u, winewayland: support the OpenGL fullscreen hack"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-winewayland-support-the-opengl-fullscreen-hack-on-wayland.patch"
+
+    # Wine-Wayland: MangoHud was not shown in OpenGL games where Steam draws its overlay into the frame
+    # (Steam's library hides MangoHud's dlsym hook, and the overlay window it used to draw on is gone)
+    echo "WINE: -WAYLAND- win32u: take the EGL functions of preloaded libraries where Steam draws into the frame"
+    apply_patch "../patches/wine-hotfixes/pending/win32u-take-the-egl-functions-of-preloaded-libraries-where-steam-draws-into-the-frame.patch"
+
+    # Wine-Wayland: no mouse cursor in the Steam overlay of OpenGL games where Steam draws into the frame
+    # (the overlay bridge put its cursor on the toplevel surface, below the surface with the game's frames)
+    echo "WINE: -WAYLAND- winewayland: tell the Steam overlay bridge which surface shows the OpenGL frames"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-tell-the-steam-overlay-bridge-which-surface-shows-the-opengl-frames.patch"
+
+    # From ulrieg (#1137): AutoCAD's Dynamic Input box in Autodesk Fusion drawings (AcCoreConsole.exe) became a stray, centred toplevel that took the pointer
+    echo "WINE: -WINEWAYLAND- composite owned windows of another process in the owner (Autodesk Fusion drawings Dynamic Input)"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-composite-owned-windows-of-another-process.patch"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-let-owners-of-another-process-composite-their-popups.patch"
+
+    # Wine-Wayland: WAYLANDDRV_COMPOSITE_OWNED_WINDOWS=0 gives an owned window of another process its own surface again (#1137)
+    echo "WINE: -WAYLAND- winewayland: add a switch for compositing owned windows of another process"
+    apply_patch "../patches/wine-hotfixes/pending/winewayland-add-a-switch-for-compositing-owned-windows-of-another-process.patch"
 
     echo "WINE: RUN AUTOCONF TOOLS/MAKE_REQUESTS"
     autoreconf -f
